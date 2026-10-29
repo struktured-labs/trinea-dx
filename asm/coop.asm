@@ -181,13 +181,13 @@ label_map:             ; X = 0 (P1) or 12 (P2): first tile offset
     JSR label_map_raw
     JSR blank_off
     RTS
-label_map_raw:         ; text layer map $3800, rows 2-3, cols 10-15 (left of "Money"); X = tile offset
+label_map_raw:         ; text layer map $3800, rows 22-23, cols 13-18 (centred under the description); X = tile offset
     LDA #$80 : STA $2115
     REP #$20
-    LDA #$384A : STA $2116          ; row 2, col 10
+    LDA #$3ACD : STA $2116          ; row 22, col 13 (centred, below the description)
     TXA : CLC : ADC #$2100          ; tile $100+X, priority bit as the other shop text
     JSR .cells
-    LDA #$386A : STA $2116          ; row 3
+    LDA #$3AED : STA $2116          ; row 23
     TXA : CLC : ADC #$2102
     JSR .cells
     SEP #$20
