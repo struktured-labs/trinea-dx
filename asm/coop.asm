@@ -249,7 +249,7 @@ coop_lbl:
 !S     = $7F8040      ; scratch $7F8040-$7F805F
 !T     = $7F8060      ; scratch $7F8060-$7F806F
 !SPD   = $7F8030
-!PADOFF = "BRA + : + : NOP : NOP : NOP : NOP : NOP : NOP : NOP"
+!PADOFF = "BRA + : + : NOP : NOP : NOP : NOP : NOP"
 !P2HID = $7F8032      ; ticks the hero has been hidden
 !INS   = $7F8034      ; OAM insert offset for p2_put ($FFFF = append)
 !ATK   = $7F8036      ; P2 swing frames left
@@ -277,15 +277,14 @@ p2_fw:                 ; A8. Stack: 90CF's caller return
     SEP #$20
     STA $0084
     LDA $01CC : AND #$80 : BNE .blank
-    REP #$20
-    LDA.l !CO_FLAG : CMP #$02C0 : BEQ p2_cand
-    LDA.l !CB_FLAG : CMP #$02C0 : BEQ p2_cand
-    SEP #$20
+    LDA.l !CO_FLAG+1 : CMP #$02 : BEQ p2_cand   ; 8-bit pre-tests: keep the off path short
+    LDA.l !CB_FLAG+1 : CMP #$02 : BEQ p2_cand
     !PADOFF
     JML !C0SPIN
 .blank:
     JML $C08D8B
 p2_cand:
+    REP #$20
     LDA 2,s            ; 90CF's caller (C0:800C jumps in from elsewhere; skip it)
     CMP #$80A5 : BEQ +
     CMP #$80D4 : BEQ +
