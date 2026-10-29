@@ -147,12 +147,13 @@ coop_sync:             ; any size in, A/X/Y and P preserved (D/DB not used)
 .x: PLX : PLA : PLP
     RTS
 
-is_on:                 ; Z=1 when co-op active
-    JSR coop_sync
+is_on:                 ; Z=1 when co-op active. Flag off: no stack writes (the game reads stale stack)
     REP #$20
-    LDA.l !CO_FLAG
-    CMP #$02C0
-    SEP #$20
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ .s
+    LDA.l !CB_FLAG : CMP #$02C0 : BNE .r
+.s: JSR coop_sync
+    LDA.l !CO_FLAG : CMP #$02C0
+.r: SEP #$20
     RTS
 
 p2_init:               ; first co-op shop: P2 starts with P1's stats
