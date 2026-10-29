@@ -406,7 +406,7 @@ p2_tick:
     JSR p2_palpick
 +   REP #$30
     LDA.l !ATK : BEQ +
-    LDA.l !P2FAC : CLC : ADC #$0008 : STA.l !P2T2   ; attack anim
+    LDA.l !P2FAC : AND #$000F : TAX : LDA.l p2_atkanim,x : AND #$00FF : STA.l !P2T2   ; P1's swing anims
     LDA #$0000 : STA !T+$04
     BRL .leash
 +   LDA $0825 : AND #$00FF : STA !SPD
@@ -779,6 +779,9 @@ p2_hud:
     RTS
 
 ; pad nibble (bits: 0=R 1=L 2=D 3=U) -> facing 1..8 (0 = none/invalid)
+; P1's anim ids (CE list, read from $14DC): walk 1-8 by facing, idle 9-12 (U D R L), swing 52-55 (U D R L);
+; diagonals swing with the vertical one, as P1 does.
+p2_atkanim: db 0,52,52,54,53,53,53,55,52, 0,0,0,0,0,0,0
 p2_dirtab: db 0,3,7,0, 5,4,6,5, 1,2,8,1, 0,3,7,0
 p2_dxtab:  db 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0
 p2_dytab:  db 0,0,0,0, 1,1,1,1, $FF,$FF,$FF,$FF, 0,0,0,0
