@@ -89,6 +89,8 @@ asm.append('org $C075FC'); asm.append('    dw '+','.join('$%04X'%i for i in lst0
 asm.append('org $C0767C'); asm.append('    dw '+','.join(['$%04X'%i for i in lst1]+['$FFFF']))
 asm.append('org $E60000'); asm.append('    incbin "e6_sysglyphs.bin"')
 assert len(bank)*64<=0x10000
+# co-op shop turn labels (asm/coop.asm, DX only; separate blob so the plain build is unchanged)
+open(GEN+'/coop_label.bin','wb').write(b''.join(render('PLAYER 1',3,'center')+render('PLAYER 2',3,'center')))
 open(GEN+'/e6_sysglyphs.bin','wb').write(b''.join(bank))
 open(GEN+'/sys.asm','w').write('\n'.join(asm)+'\n')
 print('sysgfx: %d cells, shop list0 %d/63 list1 %d/29, pieces %d bytes'%(len(bank),len(lst0),len(lst1),2*len(data)))
