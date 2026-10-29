@@ -10,10 +10,15 @@
 ; one of the 38 gameplay save states (stage clears, deaths, shops, game over) on v1.1.1; it is only
 ; overwritten by the full-RAM fill of a reset/new game and in the ending/credits. (Upper WRAM such as
 ; $7ECF80/$7EF800 has no references but is wiped by the stage loader, so it can't hold P2's stats.)
-!CO_FLAG = $7E1D40   ; word: $02C0 = co-op active (power-on WRAM is random, so a 16-bit magic)
-!CO_TURN = $7E1D42   ; 2 = P2's shop turn (only read when the flag is on)
-!CO_P2   = $7E1D43   ; P2 life, max life, special uses (mirror of $10B6-$10B8)
-!CO_SIG  = $7E1D46   ; word: $5AA5 = P2 stats initialised
+; Primary block $7F80F0-F7 (never written by the game, but wiped with the rest of $7F8000 by a few
+; scene loaders: new game, game over, h2/mib); backup $7E1D40-47 (survives those, but the field
+; reuses it in some stages). coop_sync keeps them equal while both are intact and rebuilds a lost one.
+!CO_FLAG = $7F80F0   ; word: $02C0 = co-op active (power-on WRAM is random, so a 16-bit magic)
+!CO_TURN = $7F80F2   ; 2 = P2's shop turn (only read when the flag is on)
+!CO_P2   = $7F80F3   ; P2 life, max life, special uses (mirror of $10B6-$10B8)
+!CO_SIG  = $7F80F6   ; word: $5AA5 = P2 stats initialised
+!CB_FLAG = $7E1D40   ; backup copy, same layout
+!CB_SIG  = $7E1D46
 !C0RTL   = $7E6C     ; C0:7E6D is an RTL (minus 1 for the RTS trick)
 
 macro c0(addr)        ; call a bank-C0 RTS routine from bank FE
@@ -127,7 +132,23 @@ coop_loop:             ; copy of the C0:6A33 menu loop; only the pad read differ
     PLP
     RTS
 
+coop_sync:             ; any size in, A/X/Y and P preserved (D/DB not used)
+    PHP : REP #$30 : PHA : PHX
+    LDA.l !CO_FLAG : CMP #$02C0 : BNE .p0
+    LDA.l !CO_SIG : CMP #$5AA5 : BNE .p0
+    LDA.l !CB_FLAG : CMP #$02C0 : BNE .x       ; backup taken over by the game: leave it alone
+    LDX #$0006
+-   LDA.l !CO_FLAG,x : STA.l !CB_FLAG,x : DEX : DEX : BPL -
+    BRA .x
+.p0:                   ; primary lost (or new): rebuild it from an intact backup
+    LDA.l !CB_FLAG : CMP #$02C0 : BNE .x
+    LDX #$0006
+-   LDA.l !CB_FLAG,x : STA.l !CO_FLAG,x : DEX : DEX : BPL -
+.x: PLX : PLA : PLP
+    RTS
+
 is_on:                 ; Z=1 when co-op active
+    JSR coop_sync
     REP #$20
     LDA.l !CO_FLAG
     CMP #$02C0
@@ -228,7 +249,7 @@ coop_lbl:
 !S     = $7F8040      ; scratch $7F8040-$7F805F
 !T     = $7F8060      ; scratch $7F8060-$7F806F
 !SPD   = $7F8030
-!PADOFF = "NOP : NOP : NOP : NOP"
+!PADOFF = "BRA + : + : NOP : NOP : NOP : NOP : NOP : NOP : NOP"
 !P2HID = $7F8032      ; ticks the hero has been hidden
 !INS   = $7F8034      ; OAM insert offset for p2_put ($FFFF = append)
 !ATK   = $7F8036      ; P2 swing frames left
@@ -237,45 +258,49 @@ coop_lbl:
 !ATKD  = $0006          ; swing length (ticks)
 !ATKH  = $0004          ; ATK value on the hit tick
 
-org $C08D84            ; NMI-wait spin (C0:8D77 posts the command, tests force-blank, then spins here)
-    JML p2_tramp       ; 5C lo hi D0: the bank byte D0 at 8D87 plus FB at 8D88 still decode as the
-    db $FB             ; original BNE $8D84, so a CPU parked at 8D87 (savestates) re-enters cleanly
-; Timing contract (flag off == v1.1.1, bit for bit):
-;  * only the non-blank path reaches here, so these cycles are spent inside the NMI wait;
-;  * the exit is C0:031E, a byte-identical copy of the vanilla spin (LDA $0084 : BNE : PLP : RTS),
-;    so every cycle after the NMI is the same as vanilla;
-;  * the flag-off prologue is padded to a whole number of spin periods so NMI lands on the same
-;    loop phase. Padding found by sweep (hk/); verified with fin/soak/off. Don't edit this path.
+; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
+; NMI wait: LDA #$32 : JMP $8D77. We take over those 5 bytes, so the credits, ending and every other
+; scene keep the untouched C0:8D77 wait. Timing contract (flag off == v1.1.1, bit for bit):
+;  * p2_fw replays 8D77's prologue, then exits into C0:031E, a byte-identical copy of the vanilla spin
+;    (LDA $0084 : BNE : PLP : RTS), so every cycle after the NMI is the same as vanilla;
+;  * the flag-off path is padded to a whole number of spin periods, so the NMI lands on the same
+;    loop phase. Padding found by sweep (m3/); verified with fin/soak/off. Don't edit this path.
 !C0SPIN = $C0031E
-
-org $D0867C            ; 4 bytes in an unused $FF run
-p2_tramp:
-    JML p2_spin
+org $C090DF
+    JML p2_fw
+    NOP
 
 org $FE9000
-p2_spin:               ; A8, DB/D as the caller. Stack: 8D77's P, then the caller's return.
-    LDA.l !CO_SIG+1
-    CMP #$5A
-    BEQ p2_cand
+p2_fw:                 ; A8. Stack: 90CF's caller return
+    LDA #$32
+    PHP
+    SEP #$20
+    STA $0084
+    LDA $01CC : AND #$80 : BNE .blank
+    REP #$20
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ p2_cand
+    LDA.l !CB_FLAG : CMP #$02C0 : BEQ p2_cand
+    SEP #$20
     !PADOFF
     JML !C0SPIN
-p2_cand:               ; maybe co-op: field frame command ($32 from C0:90E1)?
-    PHP
-    LDA $0084 : CMP #$32 : BNE .no
+.blank:
+    JML $C08D8B
+p2_cand:
+    LDA 2,s            ; 90CF's caller (C0:800C jumps in from elsewhere; skip it)
+    CMP #$80A5 : BEQ +
+    CMP #$80D4 : BEQ +
+    CMP #$8453 : BEQ +
+    BRA p2_no
++   JSR coop_sync
     REP #$20
-    LDA.l !CO_FLAG : CMP #$02C0 : BNE .no
-    LDA 3,s            ; return address of the 8D77 caller (JMP from 90E1 keeps 90CF's caller)
-    CMP #$80A5 : BEQ p2_field
-    CMP #$80D4 : BEQ p2_field
-    CMP #$8453 : BEQ p2_field
-.no:
-    PLP
-p2_wait:
+    LDA.l !CO_FLAG : CMP #$02C0 : BNE p2_no
+    LDA.l !CO_SIG : CMP #$5AA5 : BEQ p2_field
+p2_no:
+    SEP #$20
     JML !C0SPIN
 p2_field:
     SEP #$20
     LDA $0084 : BNE +  ; NMI already took this frame (tiny race): just leave
-    PLP
     JML !C0SPIN
 +   STZ $0084          ; hold the frame back until P2 is in the OAM buffer
 .on:
@@ -319,7 +344,6 @@ p2_field:
 .out:
     SEP #$20
     LDA #$32 : STA $0084
-    PLP
     JML !C0SPIN
 
 ; ---- spawn / palette -----------------------------------------------------------------------
