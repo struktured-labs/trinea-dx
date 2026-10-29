@@ -200,3 +200,366 @@ label_map_raw:         ; text layer map $3800, rows 22-23, cols 13-18 (centred u
 
 coop_lbl:
     incbin "../build/gen/coop_label.bin"
+
+; =============================================================================================
+; Co-op Milestone 1: player 2 on the field (movement, drawing, leash, HP readout). Flag-gated.
+; Hook: C0:90D5 (per-tick sprite build: 92B9 clear -> 90E5 hero object -> BD27 sprite list)
+;   JSR $BD27 / SEP #$20  ->  JSL p2_field / NOP.   Flag off: BD27 is called and nothing else.
+; P2 = same hero, palette $8C in a free OBJ palette (7/6/5, tracker $1DEF+p == 0), else P1's palette 4.
+; Frames: hero animation tables (CE:), DMA'd through NMI queue slots 1-3 into tiles
+;   $188/$18A/$18C/$18E/$16C/$16E (proven unreferenced in 21 states x 6000 random-input frames).
+; State: 7F:8010-802F (never written by the game in any tested state; wiped by stage loads -> respawn).
+; =============================================================================================
+!P2X   = $7F8010
+!P2Y   = $7F8012
+!P2FAC = $7F8014
+!P2ANM = $7F8016
+!P2IDX = $7F8018
+!P2TMR = $7F801A
+!P2DX  = $7F801C
+!P2DY  = $7F801E
+!P2SIG = $7F8020      ; $A55A = spawned
+!P2PAL = $7F8022      ; OBJ palette in use (4..7)
+!P2SRC = $7F8024      ; 24-bit frame source
+!P2DRT = $7F8028      ; frame DMA pending
+!P2T0  = $7F802A      ; scratch
+!P2T1  = $7F802C
+!P2T2  = $7F802E
+!S     = $7F8040      ; scratch $7F8040-$7F805F
+!SPD   = $7F8030
+!P2HID = $7F8032      ; ticks the hero has been hidden
+
+org $C090DA            ; after JSR $BD27 / SEP #$20 (kept intact so old save states that are
+    JSL p2_field       ; inside BD27 still return correctly)
+    NOP
+
+org $FE9000
+p2_field:              ; replaces LDA #$01 : STA $1580 (A8)
+    PHP
+    REP #$20
+    LDA.l !CO_FLAG
+    CMP #$02C0
+    BEQ .on
+    PLP
+    LDA #$01
+    STA $1580
+    RTL
+.on:
+    REP #$30
+    PHB
+    PHD
+    LDA #$1400
+    TCD
+    SEP #$20
+    LDA #$7E
+    PHA
+    PLB
+    LDX #$0000             ; hero drawn this tick? (an OAM entry using tile $100)
+-   LDA $2002,x : BNE +
+    LDA $2003,x : LSR : BCC +
+    LDA $2001,x : CMP #$E0 : BCC .vis
++   INX #4 : CPX #$0200 : BCC -
+    BRA .hide
+.vis:
+    LDA #$00 : STA.l !P2HID
+    JSR p2_tick
+    JSR p2_draw
+    JSR p2_hud
+    BRA .done
+.hide:                     ; hero not drawn: hit blink (short) or room change/cutscene (long)
+    LDA.l !P2HID : INC : STA.l !P2HID
+    CMP #$10 : BCC .done
+    REP #$20
+    LDA #$0000 : STA.l !P2SIG   ; respawn next to P1 when the hero reappears
+.done:
+    REP #$30
+    PLD
+    PLB
+.out:
+    PLP
+    LDA #$01
+    STA $1580
+    RTL
+
+; ---- spawn / palette -----------------------------------------------------------------------
+p2_spawn:              ; A16 X16
+    LDA $0815 : CLC : ADC #$0010 : STA.l !P2X
+    LDA $0817 : STA.l !P2Y
+    LDA #$0005 : STA.l !P2FAC
+    LDA #$FFFF : STA.l !P2ANM
+    LDA #$0000 : STA.l !P2TMR : STA.l !P2IDX : STA.l !P2DX : STA.l !P2DY
+    LDA #$A55A : STA.l !P2SIG
+    JSR p2_palpick
+    RTS
+
+p2_palpick:            ; choose a free OBJ palette 7,6,5 and load $8C into it
+    SEP #$20
+    LDX #$0007
+-   LDA $1DEF,x
+    BEQ .got
+    DEX
+    CPX #$0004
+    BNE -
+    LDA #$04 : STA.l !P2PAL       ; none free: share P1's palette
+    REP #$20
+    RTS
+.got:
+    TXA : STA.l !P2PAL
+    ASL #4 : ORA #$80 : STA $28   ; CGADD = 128 + 16p
+    LDA #$8C : STA $29
+    LDX #$0020 : STX $2B
+    PHX
+    LDA $01CC : AND #$80 : BNE .blank
+    PHB : LDA #$00 : PHA : PLB
+    LDA #$35
+    %c0($C08D77)
+    PLB
+    BRA .done
+.blank:
+    PHB : LDA #$00 : PHA : PLB
+    %c0($C08EC5)
+    PLB
+.done:
+    PLX
+    SEP #$20
+    LDA.l !P2PAL : REP #$20 : AND #$00FF : TAX : SEP #$20
+    LDA #$00 : STA $1DEF,x        ; leave the slot marked free for the game; we watch it
+    REP #$20
+    RTS
+
+; ---- per tick: movement, collision, leash, animation ---------------------------------------
+p2_tick:
+    REP #$30
+    LDA.l !P2SIG : CMP #$A55A : BEQ +
+    JSR p2_spawn
++   SEP #$20               ; palette stolen by the game? pick again
+    LDA.l !P2PAL : CMP #$04 : BEQ +
+    REP #$20 : AND #$00FF : TAX : SEP #$20
+    LDA $1DEF,x : BEQ +
+    JSR p2_palpick
++   REP #$30
+    LDA $0825 : AND #$00FF : STA !SPD
+    LDA $086E : AND #$000F
+    TAX
+    LDA.l p2_dirtab,x : AND #$00FF
+    BNE + : BRL .idle
++
+    STA.l !P2FAC
+    STA.l !P2T2            ; anim id = facing
+    LDA #$0000 : STA !S+$E4
+    ; X axis
+    LDA.l p2_dxtab,x : AND #$00FF : BEQ .noX
+    CMP #$0080 : BCC +
+    LDA.l !P2X : SEC : SBC !SPD : BMI .noX : BRA ++
++   LDA.l !P2X : CLC : ADC !SPD : CMP $080D : BCS .noX
+++  STA.l !P2T0
+    LDA.l !P2Y : STA.l !P2T1
+    JSR p2_blocked : BCS .noX
+    LDA.l !P2T0 : STA.l !P2X
+.noX:
+    LDA $086E : AND #$000F : TAX
+    LDA.l p2_dytab,x : AND #$00FF : BEQ .noY
+    CMP #$0080 : BCC +
+    LDA.l !P2Y : SEC : SBC !SPD : BMI .noY : BRA ++
++   LDA.l !P2Y : CLC : ADC !SPD : CMP $080F : BCS .noY
+++  STA.l !P2T1
+    LDA.l !P2X : STA.l !P2T0
+    JSR p2_blocked : BCS .noY
+    LDA.l !P2T1 : STA.l !P2Y
+.noY:
+    BRA .leash
+.idle:                     ; standing: hold the current frame of the facing's walk cycle
+    LDA.l !P2FAC : STA.l !P2T2
+    LDA #$0001 : STA !S+$E4
+.leash:                    ; keep P2 on P1's screen: x in cam..cam+224, y in cam..cam+176
+    LDA $0069 : CMP.l !P2X : BCC + : BEQ + : STA.l !P2X
++   CLC : ADC #$00E0 : CMP.l !P2X : BCS + : STA.l !P2X
++   LDA $0067 : CMP.l !P2Y : BCC + : BEQ + : STA.l !P2Y
++   CLC : ADC #$00B0 : CMP.l !P2Y : BCS + : STA.l !P2Y
++   JSR p2_anim
+    RTS
+
+; [P2T0,P2T1] = candidate x,y. Foot box x..x+31, y+32..y+47 against the 8px wall grid at 7F:D000.
+p2_blocked:            ; C=1 blocked. A16 X16
+    LDA.l !P2T1 : CLC : ADC #$0020 : STA !S+$F0      ; y0 (scratch $14F0.. in DP $1400)
+    CLC : ADC #$000F : STA !S+$F2                    ; y1
+    LDA.l !P2T0 : STA !S+$F4                         ; x0
+    CLC : ADC #$001F : STA !S+$F6                    ; x1
+    LDA !S+$F0 : AND #$FFF8 : STA !S+$F8              ; y cursor
+.yl:
+    LDA !S+$F4 : AND #$FFF8 : STA !S+$FA              ; x cursor
+.xl:
+    SEP #$20 : LDA $007B : REP #$20 : AND #$00FF : BNE .h
+    LDA !S+$F8 : ASL #2 : STA !S+$FC                  ; (y&~7)*4
+    LDA !S+$FA : LSR #3 : BRA .c
+.h: LDA !S+$FA : ASL #2 : STA !S+$FC                  ; (x&~7)*4
+    LDA !S+$F8 : LSR #3
+.c: CLC : ADC !S+$FC : TAX
+    LDA.l $7FD000,x : AND #$00FF : BNE .blk
+    LDA !S+$FA : CLC : ADC #$0008 : STA !S+$FA
+    CMP !S+$F6 : BCC .xl : BEQ .xl
+    LDA !S+$F8 : CLC : ADC #$0008 : STA !S+$F8
+    CMP !S+$F2 : BCC .yl : BEQ .yl
+    CLC
+    RTS
+.blk:
+    SEC
+    RTS
+
+p2_anim:               ; A16 X16. P2T2 = wanted anim id
+    LDA.l !P2T2 : CMP.l !P2ANM : BEQ .run
+    STA.l !P2ANM
+    LDA #$0000 : STA.l !P2IDX : STA.l !P2TMR
+    BRA .next
+.run:
+    LDA !S+$E4 : BEQ + : RTS
++
+    LDA.l !P2TMR : BEQ .next
+    DEC : STA.l !P2TMR
+    RTS
+.next:
+    JSR p2_script          ; X = entry address in CE
+    LDA.l $CE0000,x : AND #$00FF : BNE .ok
+    LDA #$0000 : STA.l !P2IDX       ; end: loop
+    JSR p2_script
+    LDA.l $CE0000,x : AND #$00FF : BNE .ok
+    RTS
+.ok:
+    DEC : STA.l !P2TMR
+    LDA.l $CE0002,x : AND #$00FF : CMP #$0080 : BCC + : ORA #$FF00
++   STA.l !P2DX
+    LDA.l $CE0003,x : AND #$00FF : CMP #$0080 : BCC + : ORA #$FF00
++   STA.l !P2DY
+    LDA.l $CE0001,x : AND #$00FF : STA !S+$FC
+    ASL : CLC : ADC !S+$FC : CLC : ADC $34 : TAX    ; frameTable + frame*3
+    LDA.l $CE0000,x : STA.l !P2SRC
+    LDA.l $CE0002,x : AND #$00FF : STA.l !P2SRC+2
+    LDA #$0001 : STA.l !P2DRT
+    LDA.l !P2IDX : INC : STA.l !P2IDX
+    RTS
+
+p2_script:             ; X = CE address of current entry
+    LDA $30 : AND #$00FF : DEC : ASL #2 : TAX
+    LDA.l $CE0002,x : STA !S+$FC                     ; anim list
+    LDA.l !P2ANM : ASL : CLC : ADC !S+$FC : TAX
+    LDA.l $CE0000,x : STA !S+$FC                     ; script
+    LDA.l !P2IDX : ASL #2 : CLC : ADC !S+$FC : TAX
+    RTS
+
+; ---- drawing ------------------------------------------------------------------------------
+p2_draw:
+    REP #$30
+    LDA.l !P2DRT : BEQ .nodma
+    SEP #$20
+    LDA $1581+10 : ORA $1581+20 : ORA $1581+30 : BNE .nodma   ; slots busy: next tick
+    REP #$20
+    LDA #$0080 : STA $1581+10+8 : STA $1581+20+8 : STA $1581+30+8
+    LDA #$7880 : STA $1581+10+1 : LDA #$78C0 : STA $1581+10+3
+    LDA #$76C0 : STA $1581+20+1 : LDA #$7980 : STA $1581+20+3
+    LDA #$79C0 : STA $1581+30+1 : LDA #$77C0 : STA $1581+30+3
+    LDA.l !P2SRC : STA $1581+10+6
+    CLC : ADC #$0100 : STA $1581+20+6
+    CLC : ADC #$0100 : STA $1581+30+6
+    SEP #$20
+    LDA.l !P2SRC+2 : STA $1581+10+5 : STA $1581+20+5 : STA $1581+30+5
+    LDA #$01 : STA $1581+10 : STA $1581+20 : STA $1581+30
+    REP #$20
+    LDA #$0000 : STA.l !P2DRT
+.nodma:
+    REP #$30
+    LDA.l !P2DRT : BEQ + : RTS        ; frame not uploaded yet: don't show stale tiles
++
+    LDA.l !P2X : SEC : SBC $0069 : CLC : ADC.l !P2DX : STA !S+$F0   ; screen x
+    LDA.l !P2Y : SEC : SBC $0067 : CLC : ADC.l !P2DY : STA !S+$F2   ; screen y
+    SEP #$20
+    LDA.l !P2PAL : ASL : ORA #$21 : STA !S+$F4                      ; attr
+    REP #$20
+    LDY #$0000
+-   TYX
+    LDA !S+$F0 : CLC : ADC.l p2_ox,x : STA !S+$F6
+    LDA !S+$F2 : CLC : ADC.l p2_oy,x : STA !S+$F8
+    LDA.l p2_tile,x : STA !S+$FA
+    SEP #$20 : LDA !S+$F4 : CPY #$000C : BCC + : LDA #$29 : + : STA !S+$FB : REP #$20
+    LDA #$0002 : STA !S+$FC                                         ; large
+    JSR p2_put
+    INY : INY
+    CPY #$0010 : BNE -
+    RTS
+
+; put one OAM entry: x=$F6 (16-bit), y=$F8, tile low=$FA, attr=$FB, size bit=$FC (0/2)
+p2_put:
+    PHY
+    LDA $1C : CMP #$0200 : BCC + : BRL .full
++
+    TAX
+    LDA !S+$F8 : CMP #$00E0 : BCC + : BRL .skip
++       ; off screen vertically
+    LDA !S+$F6 : CMP #$0100 : BCC + : CMP #$FFF0 : BCS + : BRL .skip
++   SEP #$20
+    STA $2000,x
+    LDA !S+$F8 : STA $2001,x
+    LDA !S+$FA : STA $2002,x
+    LDA !S+$FB : STA $2003,x
+    REP #$20
+    TXA : LSR #2 : STA !S+$FE                 ; entry index
+    AND #$0003 : ASL : TAY                   ; bit shift
+    LDA !S+$F7 : AND #$0001 : ORA !S+$FC       ; x9 | size
+-   CPY #$0000 : BEQ +
+    ASL : DEY : BRA -
++   STA !S+$EE
+    LDA !S+$FE : LSR #2 : TAX
+    LDA !S+$FE : AND #$0003 : ASL : TAY
+    LDA #$0003
+-   CPY #$0000 : BEQ +
+    ASL : DEY : BRA -
++   EOR #$FFFF : SEP #$20 : AND $2200,x : ORA !S+$EE : STA $2200,x : REP #$20
+    LDA $1C : CLC : ADC #$0004 : STA $1C
+.skip:
+.full:
+    PLY
+    RTS
+
+; HP readout under P1's life bar: [P][2] then P2's life (7E1D43) in the HUD digits
+p2_hud:
+    REP #$30
+    SEP #$20
+    LDA $2046 : CMP #$0C : BEQ + : BRL .x
++             ; P1's "P" icon (entry 17, tile $10C) shown?
+    LDA $2045 : CMP #$10 : BEQ + : BRL .x
++
+    REP #$20
+    LDA #$0000 : STA !S+$FC
+    LDA #$310C : STA !S+$FA : LDA #$0018 : STA !S+$F6 : LDA #$001A : STA !S+$F8
+    JSR p2_put
+    LDA #$3129 : STA !S+$FA : LDA #$0020 : STA !S+$F6 : JSR p2_put
+    LDA.l !CO_P2 : AND #$00FF
+    PHA : LDA #$0030 : STA !S+$F6 : PLA
+    LDX #$0000
+-   CMP #$0064 : BCC + : SBC #$0064 : INX : BRA -
++   STA !S+$EC
+    TXA : BEQ +                              ; hundreds (only if nonzero)
+    JSR .dig
+    LDA #$0001 : STA !S+$EA : BRA ++
++   LDA #$0000 : STA !S+$EA
+++  LDA !S+$EC : LDX #$0000
+-   CMP #$000A : BCC + : SBC #$000A : INX : BRA -
++   STA !S+$EC
+    TXA : ORA !S+$EA : BEQ +                  ; tens
+    TXA : JSR .dig
++   LDA !S+$EC : JSR .dig
+.x: REP #$30
+    RTS
+.dig:                  ; A = digit 0-9
+    CMP #$0005 : BCC + : CLC : ADC #$000B : + : CLC : ADC #$0127
+    AND #$00FF : ORA #$3100 : STA !S+$FA
+    JSR p2_put
+    LDA !S+$F6 : CLC : ADC #$0008 : STA !S+$F6
+    RTS
+
+; pad nibble (bits: 0=R 1=L 2=D 3=U) -> facing 1..8 (0 = none/invalid)
+p2_dirtab: db 0,3,7,0, 5,4,6,5, 1,2,8,1, 0,3,7,0
+p2_dxtab:  db 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0
+p2_dytab:  db 0,0,0,0, 1,1,1,1, $FF,$FF,$FF,$FF, 0,0,0,0
+p2_ox:  dw 0,16,0,16,0,16, 0,16
+p2_oy:  dw 0,0,16,16,32,32, 32,32
+p2_tile: dw $88,$8A,$8C,$8E,$6C,$6E, $66,$68
