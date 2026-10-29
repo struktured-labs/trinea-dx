@@ -226,24 +226,58 @@ coop_lbl:
 !P2T1  = $7F802C
 !P2T2  = $7F802E
 !S     = $7F8040      ; scratch $7F8040-$7F805F
+!T     = $7F8060      ; scratch $7F8060-$7F806F
 !SPD   = $7F8030
+!PADOFF = "NOP : NOP : NOP : NOP"
 !P2HID = $7F8032      ; ticks the hero has been hidden
+!INS   = $7F8034      ; OAM insert offset for p2_put ($FFFF = append)
+!ATK   = $7F8036      ; P2 swing frames left
+!PPAD  = $7F8038      ; P2 pad byte last tick (edge detect)
+!INV   = $7F803A      ; P2 invulnerability ticks
+!ATKD  = $0006          ; swing length (ticks)
+!ATKH  = $0004          ; ATK value on the hit tick
 
-org $C090DA            ; after JSR $BD27 / SEP #$20 (kept intact so old save states that are
-    JSL p2_field       ; inside BD27 still return correctly)
-    NOP
+org $C08D84            ; NMI-wait spin (C0:8D77 posts the command, tests force-blank, then spins here)
+    JML p2_tramp       ; 5C lo hi D0: the bank byte D0 at 8D87 plus FB at 8D88 still decode as the
+    db $FB             ; original BNE $8D84, so a CPU parked at 8D87 (savestates) re-enters cleanly
+; Timing contract (flag off == v1.1.1, bit for bit):
+;  * only the non-blank path reaches here, so these cycles are spent inside the NMI wait;
+;  * the exit is C0:031E, a byte-identical copy of the vanilla spin (LDA $0084 : BNE : PLP : RTS),
+;    so every cycle after the NMI is the same as vanilla;
+;  * the flag-off prologue is padded to a whole number of spin periods so NMI lands on the same
+;    loop phase. Padding found by sweep (hk/); verified with fin/soak/off. Don't edit this path.
+!C0SPIN = $C0031E
+
+org $D0867C            ; 4 bytes in an unused $FF run
+p2_tramp:
+    JML p2_spin
 
 org $FE9000
-p2_field:              ; replaces LDA #$01 : STA $1580 (A8)
+p2_spin:               ; A8, DB/D as the caller. Stack: 8D77's P, then the caller's return.
+    LDA.l !CO_SIG+1
+    CMP #$5A
+    BEQ p2_cand
+    !PADOFF
+    JML !C0SPIN
+p2_cand:               ; maybe co-op: field frame command ($32 from C0:90E1)?
     PHP
+    LDA $0084 : CMP #$32 : BNE .no
     REP #$20
-    LDA.l !CO_FLAG
-    CMP #$02C0
-    BEQ .on
+    LDA.l !CO_FLAG : CMP #$02C0 : BNE .no
+    LDA 3,s            ; return address of the 8D77 caller (JMP from 90E1 keeps 90CF's caller)
+    CMP #$80A5 : BEQ p2_field
+    CMP #$80D4 : BEQ p2_field
+    CMP #$8453 : BEQ p2_field
+.no:
     PLP
-    LDA #$01
-    STA $1580
-    RTL
+p2_wait:
+    JML !C0SPIN
+p2_field:
+    SEP #$20
+    LDA $0084 : BNE +  ; NMI already took this frame (tiny race): just leave
+    PLP
+    JML !C0SPIN
++   STZ $0084          ; hold the frame back until P2 is in the OAM buffer
 .on:
     REP #$30
     PHB
@@ -262,9 +296,16 @@ p2_field:              ; replaces LDA #$01 : STA $1580 (A8)
     BRA .hide
 .vis:
     LDA #$00 : STA.l !P2HID
+-   LDA $2003,x : AND #$0F : CMP #$09 : BNE +     ; skip P1's run of entries: P2 goes right after,
+    LDA $2001,x : CMP #$E0 : BCS +                ; i.e. above every enemy/effect sprite
+    INX #4 : CPX #$0200 : BCC -
++   REP #$20 : TXA : STA.l !INS
     JSR p2_tick
+    JSR p2_combat
     JSR p2_draw
+    LDA #$0050 : STA.l !INS        ; HUD readout: entry 20, among the HUD sprites
     JSR p2_hud
+    LDA #$FFFF : STA.l !INS
     BRA .done
 .hide:                     ; hero not drawn: hit blink (short) or room change/cutscene (long)
     LDA.l !P2HID : INC : STA.l !P2HID
@@ -276,10 +317,10 @@ p2_field:              ; replaces LDA #$01 : STA $1580 (A8)
     PLD
     PLB
 .out:
+    SEP #$20
+    LDA #$32 : STA $0084
     PLP
-    LDA #$01
-    STA $1580
-    RTL
+    JML !C0SPIN
 
 ; ---- spawn / palette -----------------------------------------------------------------------
 p2_spawn:              ; A16 X16
@@ -288,6 +329,8 @@ p2_spawn:              ; A16 X16
     LDA #$0005 : STA.l !P2FAC
     LDA #$FFFF : STA.l !P2ANM
     LDA #$0000 : STA.l !P2TMR : STA.l !P2IDX : STA.l !P2DX : STA.l !P2DY
+    LDA #$0000 : STA.l !ATK
+    LDA #$00C0 : STA.l !PPAD      ; a held button must be released first
     LDA #$A55A : STA.l !P2SIG
     JSR p2_palpick
     RTS
@@ -338,7 +381,11 @@ p2_tick:
     LDA $1DEF,x : BEQ +
     JSR p2_palpick
 +   REP #$30
-    LDA $0825 : AND #$00FF : STA !SPD
+    LDA.l !ATK : BEQ +
+    LDA.l !P2FAC : CLC : ADC #$0008 : STA.l !P2T2   ; attack anim
+    LDA #$0000 : STA !T+$04
+    BRL .leash
++   LDA $0825 : AND #$00FF : STA !SPD
     LDA $086E : AND #$000F
     TAX
     LDA.l p2_dirtab,x : AND #$00FF
@@ -346,7 +393,7 @@ p2_tick:
 +
     STA.l !P2FAC
     STA.l !P2T2            ; anim id = facing
-    LDA #$0000 : STA !S+$E4
+    LDA #$0000 : STA !T+$04
     ; X axis
     LDA.l p2_dxtab,x : AND #$00FF : BEQ .noX
     CMP #$0080 : BCC +
@@ -370,13 +417,19 @@ p2_tick:
     BRA .leash
 .idle:                     ; standing: hold the current frame of the facing's walk cycle
     LDA.l !P2FAC : STA.l !P2T2
-    LDA #$0001 : STA !S+$E4
+    LDA #$0001 : STA !T+$04
 .leash:                    ; keep P2 on P1's screen: x in cam..cam+224, y in cam..cam+176
+    LDA.l !P2X : STA !T+$00 : LDA.l !P2Y : STA !T+$02
     LDA $0069 : CMP.l !P2X : BCC + : BEQ + : STA.l !P2X
 +   CLC : ADC #$00E0 : CMP.l !P2X : BCS + : STA.l !P2X
 +   LDA $0067 : CMP.l !P2Y : BCC + : BEQ + : STA.l !P2Y
 +   CLC : ADC #$00B0 : CMP.l !P2Y : BCS + : STA.l !P2Y
-+   JSR p2_anim
++   LDA.l !P2X : CMP !T+$00 : BNE + : LDA.l !P2Y : CMP !T+$02 : BEQ .lok
++   LDA.l !P2X : STA.l !P2T0 : LDA.l !P2Y : STA.l !P2T1   ; screen edge pushed P2: into a wall?
+    JSR p2_blocked : BCC .lok
+    LDA $0815 : STA.l !P2X : LDA $0817 : STA.l !P2Y        ; then regroup on P1
+.lok:
+    JSR p2_anim
     RTS
 
 ; [P2T0,P2T1] = candidate x,y. Foot box x..x+31, y+32..y+47 against the 8px wall grid at 7F:D000.
@@ -412,7 +465,7 @@ p2_anim:               ; A16 X16. P2T2 = wanted anim id
     LDA #$0000 : STA.l !P2IDX : STA.l !P2TMR
     BRA .next
 .run:
-    LDA !S+$E4 : BEQ + : RTS
+    LDA !T+$04 : BEQ + : RTS
 +
     LDA.l !P2TMR : BEQ .next
     DEC : STA.l !P2TMR
@@ -446,6 +499,128 @@ p2_script:             ; X = CE address of current entry
     LDA.l !P2IDX : ASL #2 : CLC : ADC !S+$FC : TAX
     RTS
 
+; ---- combat (Milestone 2) ----------------------------------------------------------------
+; Runs in the NMI wait like everything else here, after the game finished its own frame.
+; Enemies: X = $1808 + n*$49, n = 0..6 (+$45 slot id, +$1F HP, +$40 bit0 dying, +4/+6 world xy,
+; +$23 contact damage). Same damage path as the hero's sword (C1:43E1): E7:030E / E7:0349.
+p2_combat:
+    REP #$30
+    LDA $086E : AND #$00C0 : STA !T+$00           ; pad 2: B / Y
+    LDA.l !PPAD : EOR #$FFFF : AND !T+$00 : STA !T+$02
+    LDA !T+$00 : STA.l !PPAD
+    LDA.l !ATK : BNE .run
+    LDA !T+$02 : BEQ .hurt
+    LDA #!ATKD : STA.l !ATK
+.run:
+    DEC : STA.l !ATK
+    CMP #!ATKH : BNE .hurt
+    JSR p2_swing
+.hurt:
+    JSR p2_hurt
+    REP #$30
+    RTS
+
+p2_abs:                ; A16: A = |A|
+    BPL + : EOR #$FFFF : INC
++   RTS
+
+p2_swing:
+    REP #$30
+    LDA.l !P2FAC : AND #$000F : ASL : TAX
+    LDA.l !P2X : CLC : ADC #$0010 : CLC : ADC.l p2_afx,x : STA !T+$00   ; swing centre x
+    LDA.l !P2Y : CLC : ADC #$001C : CLC : ADC.l p2_afy,x : STA !T+$02   ; swing centre y
+    LDX #$1808
+.e: SEP #$20
+    LDA $0045,x : BEQ .nx
+    LDA $001F,x : BEQ .nx : CMP #$FF : BEQ .nx
+    LDA $0040,x : AND #$01 : BNE .nx
+    REP #$20
+    LDA $0004,x : CLC : ADC #$0010 : SEC : SBC !T+$00 : JSR p2_abs
+    CMP #$0018 : BCS .nx
+    LDA $0006,x : CLC : ADC #$0020 : SEC : SBC !T+$02 : JSR p2_abs
+    CMP #$0020 : BCS .nx
+    JSR p2_hitenemy
+.nx:
+    REP #$20
+    TXA : CLC : ADC #$0049 : TAX
+    CPX #$1A07 : BCC .e
+    RTS
+
+p2_hitenemy:           ; X = enemy struct. Mirrors C1:43E1 (4 damage, doubled by $10BF)
+    PHX
+    PHD
+    LDA #$0000 : TCD
+    SEP #$20
+    LDA $2A : PHA
+    LDA #$04 : STA $2A
+    LDA $10BF : BEQ + : ASL $2A
++   LDA $001F,x : CMP $2A : BCS .dmg
+    JSL $E70349            ; death sound, marks +$40
+    LDA #$00 : STA $001F,x
+    BRA .d
+.dmg:
+    JSL $E7030E            ; hit sound, HP -= $2A
+    LDA $0048,x : CLC : ADC #$04 : CMP #$0A : BCC + : LDA #$0A
++   STA $0048,x            ; hit stun, as for the sword
+.d: PLA : STA $2A
+    REP #$30
+    PLD
+    PLX
+    RTS
+
+p2_hurt:               ; enemy bodies and projectiles hit P2 (life at 7E:1D43)
+    REP #$30
+    LDA.l !INV : BEQ + : DEC : STA.l !INV : RTS
++   LDA.l !P2X : CLC : ADC #$0010 : STA !T+$00
+    LDA.l !P2Y : CLC : ADC #$0020 : STA !T+$02
+    LDX #$1808
+.e: SEP #$20
+    LDA $0045,x : BEQ .nx
+    LDA $001F,x : BEQ .nx : CMP #$FF : BEQ .nx
+    LDA $0040,x : AND #$01 : BNE .nx
+    LDA $0023,x : BEQ .nx
+    REP #$20
+    LDA $0004,x : CLC : ADC #$0010 : SEC : SBC !T+$00 : JSR p2_abs
+    CMP #$0014 : BCS .nx
+    LDA $0006,x : CLC : ADC #$0020 : SEC : SBC !T+$02 : JSR p2_abs
+    CMP #$0018 : BCS .nx
+    LDA $0023,x : AND #$00FF : BRL p2_ouch
+.nx:
+    REP #$20
+    TXA : CLC : ADC #$0049 : TAX
+    CPX #$1A07 : BCC .e
+    LDX #$1A0A             ; projectile slots ($24 bytes, +0 live, +5/+7 world xy, +$0F damage)
+.p: SEP #$20
+    LDA $0000,x : BEQ .np
+    LDA $000F,x : BEQ .np
+    REP #$20
+    LDA $0005,x : SEC : SBC !T+$00 : JSR p2_abs
+    CMP #$0010 : BCS .np
+    LDA $0007,x : SEC : SBC !T+$02 : SEC : SBC #$0008 : JSR p2_abs
+    CMP #$0010 : BCS .np
+    LDA $000F,x : AND #$00FF : BRL p2_ouch
+.np:
+    REP #$20
+    TXA : CLC : ADC #$0024 : TAX
+    CPX #$1CDA : BCC .p
+    RTS
+
+p2_ouch:               ; A = damage
+    REP #$30
+    STA !T+$00
+    LDA #$003C : STA.l !INV
+    SEP #$20
+    LDA.l !CO_P2 : SEC : SBC !T+$00 : BEQ .dead : BCC .dead
+    STA.l !CO_P2
+    REP #$20
+    RTS
+.dead:                 ; down: back next to P1 with full life, 2 s of invulnerability
+    LDA.l !CO_P2+1 : STA.l !CO_P2
+    REP #$20
+    LDA #$0078 : STA.l !INV
+    LDA #$0000 : STA.l !P2SIG
+    RTS
+
 ; ---- drawing ------------------------------------------------------------------------------
 p2_draw:
     REP #$30
@@ -468,6 +643,7 @@ p2_draw:
 .nodma:
     REP #$30
     LDA.l !P2DRT : BEQ + : RTS        ; frame not uploaded yet: don't show stale tiles
++   LDA.l !INV : AND #$0004 : BEQ + : RTS   ; hit blink
 +
     LDA.l !P2X : SEC : SBC $0069 : CLC : ADC.l !P2DX : STA !S+$F0   ; screen x
     LDA.l !P2Y : SEC : SBC $0067 : CLC : ADC.l !P2DY : STA !S+$F2   ; screen y
@@ -490,33 +666,55 @@ p2_draw:
 p2_put:
     PHY
     LDA $1C : CMP #$0200 : BCC + : BRL .full
-+
-    TAX
-    LDA !S+$F8 : CMP #$00E0 : BCC + : BRL .skip
++   LDA !S+$F8 : CMP #$00E0 : BCC + : BRL .skip
 +       ; off screen vertically
     LDA !S+$F6 : CMP #$0100 : BCC + : CMP #$FFF0 : BCS + : BRL .skip
-+   SEP #$20
-    STA $2000,x
++   LDA.l !INS : CMP $1C : BCS .app
+    TAX                                      ; insert: move the entry at INS to the end
+    LDY $1C
+    LDA $2000,x : STA $2000,y
+    LDA $2002,x : STA $2002,y
+    TXA : LSR #2 : JSR p2_higet : STA !T+$08
+    LDA $1C : LSR #2 : JSR p2_hiset
+    LDA.l !INS : TAX : CLC : ADC #$0004 : STA.l !INS
+    BRA .put
+.app:
+    LDA $1C : TAX
+.put:
+    SEP #$20
+    LDA !S+$F6 : STA $2000,x
     LDA !S+$F8 : STA $2001,x
     LDA !S+$FA : STA $2002,x
     LDA !S+$FB : STA $2003,x
     REP #$20
-    TXA : LSR #2 : STA !S+$FE                 ; entry index
-    AND #$0003 : ASL : TAY                   ; bit shift
-    LDA !S+$F7 : AND #$0001 : ORA !S+$FC       ; x9 | size
--   CPY #$0000 : BEQ +
-    ASL : DEY : BRA -
-+   STA !S+$EE
-    LDA !S+$FE : LSR #2 : TAX
-    LDA !S+$FE : AND #$0003 : ASL : TAY
-    LDA #$0003
--   CPY #$0000 : BEQ +
-    ASL : DEY : BRA -
-+   EOR #$FFFF : SEP #$20 : AND $2200,x : ORA !S+$EE : STA $2200,x : REP #$20
+    LDA !S+$F7 : AND #$0001 : ORA !S+$FC : STA !T+$08   ; x9 | size
+    TXA : LSR #2 : JSR p2_hiset
     LDA $1C : CLC : ADC #$0004 : STA $1C
 .skip:
 .full:
     PLY
+    RTS
+
+p2_higet:              ; A = entry -> A = its 2 high-table bits
+    PHA : AND #$0003 : ASL : TAY
+    PLA : LSR #2 : TAX
+    LDA $2200,x : AND #$00FF
+-   CPY #$0000 : BEQ +
+    LSR : DEY : BRA -
++   AND #$0003
+    RTS
+p2_hiset:              ; A = entry, !T+$08 = 2 bits
+    PHA : AND #$0003 : ASL : TAY : TYA : STA !T+$06
+    LDA !T+$08 : AND #$0003
+-   CPY #$0000 : BEQ +
+    ASL : DEY : BRA -
++   STA !T+$0E
+    LDA !T+$06 : TAY : LDA #$0003
+-   CPY #$0000 : BEQ +
+    ASL : DEY : BRA -
++   EOR #$FFFF : STA !T+$06
+    PLA : LSR #2 : TAX
+    SEP #$20 : LDA $2200,x : AND !T+$06 : ORA !T+$0E : STA $2200,x : REP #$20
     RTS
 
 ; HP readout under P1's life bar: [P][2] then P2's life (7E1D43) in the HUD digits
@@ -536,17 +734,17 @@ p2_hud:
     PHA : LDA #$0030 : STA !S+$F6 : PLA
     LDX #$0000
 -   CMP #$0064 : BCC + : SBC #$0064 : INX : BRA -
-+   STA !S+$EC
++   STA !T+$0C
     TXA : BEQ +                              ; hundreds (only if nonzero)
     JSR .dig
-    LDA #$0001 : STA !S+$EA : BRA ++
-+   LDA #$0000 : STA !S+$EA
-++  LDA !S+$EC : LDX #$0000
+    LDA #$0001 : STA !T+$0A : BRA ++
++   LDA #$0000 : STA !T+$0A
+++  LDA !T+$0C : LDX #$0000
 -   CMP #$000A : BCC + : SBC #$000A : INX : BRA -
-+   STA !S+$EC
-    TXA : ORA !S+$EA : BEQ +                  ; tens
++   STA !T+$0C
+    TXA : ORA !T+$0A : BEQ +                  ; tens
     TXA : JSR .dig
-+   LDA !S+$EC : JSR .dig
++   LDA !T+$0C : JSR .dig
 .x: REP #$30
     RTS
 .dig:                  ; A = digit 0-9
@@ -560,6 +758,8 @@ p2_hud:
 p2_dirtab: db 0,3,7,0, 5,4,6,5, 1,2,8,1, 0,3,7,0
 p2_dxtab:  db 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0
 p2_dytab:  db 0,0,0,0, 1,1,1,1, $FF,$FF,$FF,$FF, 0,0,0,0
+p2_afx: dw 0, 0, 20, 20, 20, 0, -20, -20, -20, 0,0,0,0,0,0,0
+p2_afy: dw 0, -20, -20, 0, 20, 20, 20, 0, -20, 0,0,0,0,0,0,0
 p2_ox:  dw 0,16,0,16,0,16, 0,16
 p2_oy:  dw 0,0,16,16,32,32, 32,32
 p2_tile: dw $88,$8A,$8C,$8E,$6C,$6E, $66,$68
