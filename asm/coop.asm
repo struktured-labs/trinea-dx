@@ -256,8 +256,11 @@ coop_lbl:
 !ATK   = $7F8036      ; P2 swing frames left
 !PPAD  = $7F8038      ; P2 pad byte last tick (edge detect)
 !INV   = $7F803A      ; P2 invulnerability ticks
-!ATKD  = $0006          ; swing length (ticks)
-!ATKH  = $0004          ; ATK value on the hit tick
+!P2HSEL = $7F803C     ; RAM override of P2's hero (1 Hornisse, 2 Sara, 3 Ryo; 0 = use the ROM param)
+!P2HERO = $7F803E     ; P2's hero in use (resolved at spawn, never equal to P1's $1430)
+!P2FT   = $7F8070     ; P2's frame table (CE: offset, from CE:(h-1)*4)
+!P2AL   = $7F8072     ; P2's anim list (CE:(h-1)*4+2)
+!P2HO   = $7F8074     ; (h-1): index into the per-hero tables
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
 ; NMI wait: LDA #$32 : JMP $8D77. We take over those 5 bytes, so the credits, ending and every other
@@ -270,6 +273,10 @@ coop_lbl:
 org $C090DF
     JML p2_fw
     NOP
+
+org $FE8FF0
+coop_p2hero: db $00    ; ROM param FE:8FF0 = P2's hero: 0 auto (the next hero after P1: Hornisse->Sara->Ryo->Hornisse),
+                       ; 1 Hornisse, 2 Sara, 3 Ryo. If it names P1's own hero, auto is used. RAM $7F803C overrides it.
 
 org $FE9000
 p2_fw:                 ; A8. Stack: 90CF's caller return
@@ -356,7 +363,27 @@ p2_spawn:              ; A16 X16
     LDA #$0000 : STA.l !ATK
     LDA #$00C0 : STA.l !PPAD      ; a held button must be released first
     LDA #$A55A : STA.l !P2SIG
+    JSR p2_hero
     JSR p2_palpick
+    RTS
+
+p2_hero:               ; A16 X16: resolve P2's hero and its CE tables
+    LDA.l !P2HSEL : AND #$00FF : BNE +
+    LDA.l coop_p2hero : AND #$00FF
++   CMP #$0004 : BCS .auto
+    CMP #$0000 : BEQ .auto
+    STA !T+$00
+    LDA $1430 : AND #$00FF : CMP !T+$00 : BEQ .auto   ; same as P1: take the next one
+    LDA !T+$00 : BRA .got
+.auto:
+    LDA $1430 : AND #$00FF : CMP #$0003 : BCC + : LDA #$0000
++   INC
+.got:
+    STA.l !P2HERO
+    DEC : STA.l !P2HO
+    ASL #2 : TAX
+    LDA.l $CE0000,x : STA.l !P2FT
+    LDA.l $CE0002,x : STA.l !P2AL
     RTS
 
 p2_palpick:            ; choose a free OBJ palette 7,6,5 and load $8C into it
@@ -373,7 +400,17 @@ p2_palpick:            ; choose a free OBJ palette 7,6,5 and load $8C into it
 .got:
     TXA : STA.l !P2PAL
     ASL #4 : ORA #$80 : STA $28   ; CGADD = 128 + 16p
-    LDA #$8C : STA $29
+    REP #$20                      ; the hero's own OBJ palette, as C0:9048 picks it for P1
+    LDA.l !P2HERO : AND #$00FF : CMP #$0001 : BNE .tab
+    PHB : PEA $0000 : PLB : PLB
+    %c0($C0907B)                  ; Hornisse: armour-dependent ($90/$92/.../$BF)
+    PLB
+    BRA .pal
+.tab:
+    ASL : TAX : LDA.l $C090C7,x   ; Sara $8D, Ryo $93
+.pal:
+    SEP #$20
+    STA $29
     LDX #$0020 : STX $2B
     PHX
     LDA $01CC : AND #$80 : BNE .blank
@@ -406,10 +443,17 @@ p2_tick:
     JSR p2_palpick
 +   REP #$30
     LDA.l !ATK : BEQ +
-    LDA.l !P2FAC : AND #$000F : TAX : LDA.l p2_atkanim,x : AND #$00FF : STA.l !P2T2   ; P1's swing anims
+    LDA.l !P2HO : TAX : LDA.l p2_atkbase,x : AND #$00FF : STA !T+$06
+    LDA.l !P2FAC : AND #$000F : TAX : LDA.l p2_atkanim,x : AND #$00FF : CLC : ADC !T+$06 : STA.l !P2T2   ; hero's B anims
     LDA #$0000 : STA !T+$04
     BRL .leash
-+   LDA $0825 : AND #$00FF : STA !SPD
++   LDA $0825 : AND #$00FF : STA !SPD           ; P1's step now (4, or 8 for Ryo; halved on slow ground)
+    LDA $0827 : AND #$00FF : STA !T+$06           ; P1's base step
+    LDA.l !P2HO : TAX : LDA.l p2_step,x : AND #$00FF   ; P2's base step
+    CMP !T+$06 : BEQ ++ : BCC +
+    LDA !SPD : ASL : STA !SPD : BRA ++                            ; P2 Ryo, P1 4 px hero: double
++   LDA !SPD : LSR : STA !SPD                                  ; P2 4 px hero, P1 Ryo: halve
+++
     LDA $086E : AND #$000F
     TAX
     LDA.l p2_dirtab,x : AND #$00FF
@@ -508,7 +552,7 @@ p2_anim:               ; A16 X16. P2T2 = wanted anim id
     LDA.l $CE0003,x : AND #$00FF : CMP #$0080 : BCC + : ORA #$FF00
 +   STA.l !P2DY
     LDA.l $CE0001,x : AND #$00FF : STA !S+$FC
-    ASL : CLC : ADC !S+$FC : CLC : ADC $34 : TAX    ; frameTable + frame*3
+    ASL : CLC : ADC !S+$FC : CLC : ADC.l !P2FT : TAX    ; P2 hero's frameTable + frame*3
     LDA.l $CE0000,x : STA.l !P2SRC
     LDA.l $CE0002,x : AND #$00FF : STA.l !P2SRC+2
     LDA #$0001 : STA.l !P2DRT
@@ -516,8 +560,7 @@ p2_anim:               ; A16 X16. P2T2 = wanted anim id
     RTS
 
 p2_script:             ; X = CE address of current entry
-    LDA $30 : AND #$00FF : DEC : ASL #2 : TAX
-    LDA.l $CE0002,x : STA !S+$FC                     ; anim list
+    LDA.l !P2AL : STA !S+$FC                         ; P2 hero's anim list
     LDA.l !P2ANM : ASL : CLC : ADC !S+$FC : TAX
     LDA.l $CE0000,x : STA !S+$FC                     ; script
     LDA.l !P2IDX : ASL #2 : CLC : ADC !S+$FC : TAX
@@ -534,10 +577,12 @@ p2_combat:
     LDA !T+$00 : STA.l !PPAD
     LDA.l !ATK : BNE .run
     LDA !T+$02 : BEQ .hurt
-    LDA #!ATKD : STA.l !ATK
+    LDA.l !P2HO : TAX : LDA.l p2_atklen,x : AND #$00FF : STA.l !ATK
 .run:
     DEC : STA.l !ATK
-    CMP #!ATKH : BNE .hurt
+    STA !T+$06
+    LDA.l !P2HO : TAX : LDA.l p2_atkhit,x : AND #$00FF
+    CMP !T+$06 : BNE .hurt
     JSR p2_swing
 .hurt:
     JSR p2_hurt
@@ -550,7 +595,8 @@ p2_abs:                ; A16: A = |A|
 
 p2_swing:
     REP #$30
-    LDA.l !P2FAC : AND #$000F : ASL : TAX
+    LDA.l !P2HO : ASL #5 : STA !T+$06                                  ; hero * 32
+    LDA.l !P2FAC : AND #$000F : ASL : CLC : ADC !T+$06 : TAX
     LDA.l !P2X : CLC : ADC #$0010 : CLC : ADC.l p2_afx,x : STA !T+$00   ; swing centre x
     LDA.l !P2Y : CLC : ADC #$001C : CLC : ADC.l p2_afy,x : STA !T+$02   ; swing centre y
     LDX #$1808
@@ -779,14 +825,25 @@ p2_hud:
     RTS
 
 ; pad nibble (bits: 0=R 1=L 2=D 3=U) -> facing 1..8 (0 = none/invalid)
-; P1's anim ids (CE list, read from $14DC): walk 1-8 by facing, idle 9-12 (U D R L), swing 52-55 (U D R L);
-; diagonals swing with the vertical one, as P1 does.
-p2_atkanim: db 0,52,52,54,53,53,53,55,52, 0,0,0,0,0,0,0
+; Anim ids (CE list per hero, same as P1's $14DC): walk 1-8 by facing, idle 9-12 (U D R L) for every hero;
+; B attack U D R L = base+0..3: Hornisse 48 (stab), Sara 52 (fire shot pose), Ryo 56 (sickle).
+; Diagonals attack with the vertical one, as P1 does.
+p2_atkanim: db 0,0,0,2,1,1,1,3,0, 0,0,0,0,0,0,0
+p2_atkbase: db 48,52,56
+p2_atklen:  db 4,6,4      ; ticks (anim length: Hornisse 1+1+2, Sara 6 shown of 7, Ryo 1+1+1+1)
+p2_atkhit:  db 2,4,2      ; ATK value on the hit tick (2nd tick of the swing)
+p2_step:    db 4,4,8      ; base step per tick (C0:5DF3: 4 Hornisse/Sara, 8 Ryo)
 p2_dirtab: db 0,3,7,0, 5,4,6,5, 1,2,8,1, 0,3,7,0
 p2_dxtab:  db 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0
 p2_dytab:  db 0,0,0,0, 1,1,1,1, $FF,$FF,$FF,$FF, 0,0,0,0
-p2_afx: dw 0, 0, 20, 20, 20, 0, -20, -20, -20, 0,0,0,0,0,0,0
-p2_afy: dw 0, -20, -20, 0, 20, 20, 20, 0, -20, 0,0,0,0,0,0,0
+; swing centre offset by facing, per hero (Hornisse stab 24, Sara shot 32 (her B is a short-range shot; P2 has
+; no projectile, so a longer box), Ryo sickle 18)
+p2_afx: dw 0, 0, 24, 24, 24, 0, -24, -24, -24, 0,0,0,0,0,0,0
+        dw 0, 0, 32, 32, 32, 0, -32, -32, -32, 0,0,0,0,0,0,0
+        dw 0, 0, 18, 18, 18, 0, -18, -18, -18, 0,0,0,0,0,0,0
+p2_afy: dw 0, -24, -24, 0, 24, 24, 24, 0, -24, 0,0,0,0,0,0,0
+        dw 0, -32, -32, 0, 32, 32, 32, 0, -32, 0,0,0,0,0,0,0
+        dw 0, -18, -18, 0, 18, 18, 18, 0, -18, 0,0,0,0,0,0,0
 p2_ox:  dw 0,16,0,16,0,16, 0,16
 p2_oy:  dw 0,0,16,16,32,32, 32,32
 p2_tile: dw $88,$8A,$8C,$8E,$6C,$6E, $66,$68
