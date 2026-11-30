@@ -1361,3 +1361,177 @@ coop_death:            ; A8 X? from C1:0154 SEP #$20; stack 1-3,s = C1:015D
     SEP #$20
     BRA .van
 assert pc() <= $FED000
+
+; =============================================================================================
+; coop-sep prototype: enemies target the NEAREST player (separate co-op track: these are mid-frame hooks, so the
+; flag-off path is no longer cycle-identical to v1.2.2; it only has to behave the same).
+; Per-enemy loop C1:01F1-0252 (slot $1801 = 0..6, X = $1803 = object; DB = $00, D = $0000): for a live enemy
+;   C1:0229 JSR $0917 (targeting: C1:0D18 computes direction +$0F / range class +$10 from the player position)
+;   C1:022C JSR $0FA4 (AI dispatch by type; handlers use the helpers C1:21E5/3982/39BD/39D7 and the step C1:3A92)
+;   C1:022F JSR $0269 / C1:0232 JSR $3D18 / C1:0235 JSR $598B
+; and then the P1-only parts: C1:023F JSR $3BBF, C1:0242 JSR $444E (contact damage into $10BD), C1:0245 JSR $5528.
+; Enemy code reads the player position at 14 places only (all LDA/CMP/SBC abs): their operands now point at a
+; "target" pair !TX/!TY instead of $0815/$0817 (same opcodes, same cycles). sep_ai (JML from C1:0229) sets the pair
+; before each enemy's targeting+AI: P1's position, or P2's when co-op is on, P2 is spawned and up, and the enemy is
+; nearer to P2 (|dx|+|dy| from the object's +4/+6). $0815/$0817 are never changed, so the hero code, the NMI, the
+; P1 hit checks (C1:4576/45A5, FF:010F..) and C1:3BBF still see P1. v1 (14c2493) swapped P2 into $0815/$0817 instead:
+; the tick spans frames, so NMI-side readers (e.g. the layer scroll C0:1EB0) could see P2's position; dropped.
+; The two scripted loops that also call 0917+0FA4 (C1:46F4 death/rescue, C1:4A34) get the pair set to P1.
+; =============================================================================================
+!TX    = $1700        ; target x/y for the enemy AI. $16C4-$17FF: zero and never written in 62 states x 1500 f
+!TY    = $1702        ; of random play on v1.2.2. Rewritten before every use, so nothing has to survive here.
+!SVX   = $7FF1A8      ; scratch for the distance
+!SVY   = $7FF1AA
+!TGT   = $7FF1AC      ; 7 bytes: slot n's target this tick (0 = P1, 1 = P2), for QA
+
+macro tx(addr)         ; operand of an "op $0815" at addr
+org <addr>+1
+    dw !TX
+endmacro
+macro ty(addr)
+org <addr>+1
+    dw !TY
+endmacro
+%tx($C10D3E) : %tx($C10DF6) : %tx($C10E53) : %tx($C10E71) : %tx($C13989) : %tx($C139DF) : %tx($C13A13)
+%ty($C10D67) : %ty($C10DD1) : %ty($C10E9B) : %ty($C10ED2) : %ty($C121EC) : %ty($C139EF) : %ty($C13A00)
+
+org $C10229
+    JML sep_ai
+    NOP #2             ; C1:022D-0237 are skipped (the chain below replaces them)
+org $C146F4
+    JML sep_s1
+    NOP #2
+org $C14A34
+    JML sep_s2
+    NOP #2
+
+org $FEC100
+sep_ai:                ; A8 X16 from the loop; A and X are reloaded by C1:0917, P must be kept
+    PHP
+    REP #$30
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ .on
+.p1:
+    LDA.l $7E0815 : STA.l $7E0000+!TX
+    LDA.l $7E0817 : STA.l $7E0000+!TY
+    PLP
+    PEA $0237          ; RTS chain: 0917 -> 0FA4 -> 0269 -> 3D18 -> 598B -> C1:0238
+    PEA $598A
+    PEA $3D17
+    PEA $0268
+    PEA $0FA3
+    JML $C10917
+.on:
+    LDA.l !P2SIG : CMP #$A55A : BNE .p1
+    LDA.l $7E1801 : AND #$0007 : TAY
+    LDA.l !DOWN : BNE .t1
+    LDA.l $7E0004,x : SEC : SBC.l $7E0815 : BPL + : EOR #$FFFF : INC
++   STA.l !SVX
+    LDA.l $7E0006,x : SEC : SBC.l $7E0817 : BPL + : EOR #$FFFF : INC
++   CLC : ADC.l !SVX : STA.l !SVX                 ; distance to P1
+    LDA.l $7E0004,x : SEC : SBC.l !P2X : BPL + : EOR #$FFFF : INC
++   STA.l !SVY
+    LDA.l $7E0006,x : SEC : SBC.l !P2Y : BPL + : EOR #$FFFF : INC
++   CLC : ADC.l !SVY                              ; distance to P2
+    CMP.l !SVX : BCC .p2
+.t1:
+    TYX : SEP #$20 : LDA #$00 : STA.l !TGT,x : REP #$20
+    BRL .p1
+.p2:
+    TYX : SEP #$20 : LDA #$01 : STA.l !TGT,x : REP #$20
+    LDA.l !P2X : STA.l $7E0000+!TX
+    LDA.l !P2Y : STA.l $7E0000+!TY
+    PLP
+    PEA $0237
+    PEA $598A
+    PEA $3D17
+    PEA $0268
+    PEA $0FA3
+    JML $C10917
+sep_p1:                ; target = P1; P kept
+    PHP
+    REP #$20
+    LDA.l $7E0815 : STA.l $7E0000+!TX
+    LDA.l $7E0817 : STA.l $7E0000+!TY
+    PLP
+    RTS
+sep_s1:
+    JSR sep_p1
+    PEA $46F9
+    PEA $0FA3
+    JML $C10917
+sep_s2:
+    JSR sep_p1
+    PEA $4A39
+    PEA $0FA3
+    JML $C10917
+assert pc() <= $FED000
+
+; ---- coop-sep, bosses: the D4 (final boss, $0900 parts) and C8 ($0B00) boss code reads the player's SCREEN position
+; $143E/$1440 at 12 + 10 places (SBC/CMP/LDA abs). Their operands now point at a boss target pair !BX/!BY.
+; Both boss loops are in C0: the D4 readers are all inside D4:E770 and D4:EE8C (JSL at C0:7748 / C0:774F), the C8 readers
+; inside C8:6087 (JSL at C0:7801). The JSLs at C0:7748 and C0:7801 go through sep_bossD / sep_bossC, which set the pair
+; right before the boss code runs: $143E/$1440 (P1), or P2's screen position when co-op is on, P2 is up and P2 is nearer
+; (|dx|+|dy|) to the centre of hitbox object 0 ($7E5500: +1/+3 screen xy, +7/+9 size, +$15 handler bank; none -> P1).
+; No cost outside the two boss loops. $143E/$1440 are not modified.
+!BX    = $1704
+!BY    = $1706
+!BTGT  = $7FF1B3      ; boss target this tick (0 = P1, 1 = P2), for QA
+macro bx(addr)
+org <addr>+1
+    dw !BX
+endmacro
+macro by(addr)
+org <addr>+1
+    dw !BY
+endmacro
+%bx($D4E7F6) : %bx($D4E97D) : %bx($D4EA89) : %bx($D4EBA3) : %bx($D4ECDE) : %bx($D4EE9A)
+%by($D4E80F) : %by($D4E989) : %by($D4EA9B) : %by($D4EBBC) : %by($D4ECF7) : %by($D4EEA2)
+%bx($C861B7) : %bx($C86208) : %bx($C862EF) : %bx($C86485) : %bx($C8659B)
+%by($C861D8) : %by($C86229) : %by($C8630C) : %by($C864A6) : %by($C865BC)
+org $C07748
+    JSL sep_bossD
+org $C07801
+    JSL sep_bossC
+
+org $FEC200
+sep_bossD:
+    JSR sep_btgt
+    JML $D4E770
+sep_bossC:
+    JSR sep_btgt
+    JML $C86087
+sep_btgt:              ; everything kept
+    PHP
+    REP #$30
+    PHA
+    LDA.l $7E143E : STA.l $7E0000+!BX
+    LDA.l $7E1440 : STA.l $7E0000+!BY
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ + : BRL .x
++   LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .x
++
+    LDA.l !DOWN : BEQ + : BRL .p1
++   LDA.l $7E5515 : AND #$00FF : BNE + : BRL .p1
++
+    LDA.l $7E5507 : LSR : CLC : ADC.l $7E5501 : STA.l !T+$00      ; hitbox centre
+    LDA.l $7E5509 : LSR : CLC : ADC.l $7E5503 : STA.l !T+$02
+    LDA.l !T+$00 : SEC : SBC.l $7E143E : BPL + : EOR #$FFFF : INC
++   STA.l !SVX
+    LDA.l !T+$02 : SEC : SBC.l $7E1440 : BPL + : EOR #$FFFF : INC
++   CLC : ADC.l !SVX : STA.l !SVX                                  ; distance to P1
+    LDA.l !P2X : SEC : SBC.l $7E0069 : STA.l !T+$04                ; P2 screen xy
+    LDA.l !P2Y : SEC : SBC.l $7E0067 : STA.l !T+$06
+    LDA.l !T+$00 : SEC : SBC.l !T+$04 : BPL + : EOR #$FFFF : INC
++   STA.l !SVY
+    LDA.l !T+$02 : SEC : SBC.l !T+$06 : BPL + : EOR #$FFFF : INC
++   CLC : ADC.l !SVY
+    CMP.l !SVX : BCS .p1
+    LDA.l !T+$04 : STA.l $7E0000+!BX
+    LDA.l !T+$06 : STA.l $7E0000+!BY
+    SEP #$20 : LDA #$01 : STA.l !BTGT : REP #$20
+    BRA .x
+.p1:
+    SEP #$20 : LDA #$00 : STA.l !BTGT : REP #$20
+.x: PLA
+    PLP
+    RTS
+assert pc() <= $FED000
