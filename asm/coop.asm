@@ -280,6 +280,10 @@ coop_lbl:
 !XP1X   = $7FF1AE     ; P1's real x/y while $0815/$0817 hold P2's probe position
 !XP1Y   = $7FF1B0
 !XFIR   = $7FF1B2     ; P2's probe started a script (P1's position is then the script's business)
+!XSV  = $7FF1C0        ; 8 words: $0815 $0817 $0819 $081B $0821 $0823 $00A7 $0829
+!XSTP = $7FF1D0        ; step of the probe being run
+!XST2 = $7FF1D2        ; pending second probe step (8 px stepper: 4 first, then 8), 0 = none
+!XTMP = $7FF1D4
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
@@ -1258,8 +1262,10 @@ org $C0FF29            ; chain (options.asm): JSR $365A
     JSR coop_ev
 org $C0FF48            ; free zeros in C0 ($FF48-$FF55)
 coop_ev:
-    JSL coop_exit
-    JMP $365A
+    JSL coop_pre       ; sets up P2's probe; if there is none it does not come back (-> C0:365A, P1's probe)
+coop_ev2:
+    JSR $365A          ; P2's probe (exits only), at the 1P game's stack depth + 2
+    JSL coop_post      ; never comes back: -> coop_ev2 (2nd step), C0:365A (P1's probe) or C0:FF32 (RTS)
 assert pc() <= $C0FF56
 
 org $C03DCB            ; AND #$00FF : ASL : TAX : JMP ($3DD3,x)
@@ -1356,99 +1362,120 @@ coop_scr:              ; M=0 from the dispatch (or M=1 via tile type 6); Y -> sc
     JML $C00D87        ; the current script: nothing to do
 +   REP #$20
     LDA.l !XP1X : STA $0815 : LDA.l !XP1Y : STA $0817
+    LDA.l !XSV+4 : STA $0819 : LDA.l !XSV+6 : STA $081B
     LDA #$0001 : STA.l !XFIR
     LDA #$0000 : STA.l !P2SIG     ; P2 respawns next to P1 (also when the script goes on into a cutscene)
     SEP #$20
     LDA [$9F],y
     JML $C00D7E        ; STA $0406 : STA $0865 : JSR $0D90 (run it) ...
 
-coop_exit:             ; from the hero tick, before P1's event probe. Any M, X16; D=0. All registers preserved.
+; STACK: the room-change code is stack-depth sensitive. A first version called C0:365A from bank FE with the saved
+; values on the stack (36-38 bytes deeper than the 1P game ever runs a script exit): it worked, and 2 bytes more
+; (a PHA around the call) crashed the game at the end of the fade-in (soak v122_exit_s11_05 seed 1000). So P2's
+; probe is a plain JSR from C0 (coop_ev2), everything saved lives in RAM (!XSV), and coop_pre / coop_post leave by
+; dropping their own JSL return address. A, X, Y are free here (each routine of the chain loads its own); P is kept.
+macro leave(target)    ; P on the stack, then our JSL return: drop the return, restore P, go to <target> in C0
+    SEP #$20
+    PLA : STA.l !XTMP
+    PLA : PLA : PLA
+    LDA.l !XTMP : PHA
+    PLP
+    JML <target>
+endmacro
+
+coop_pre:              ; from the hero tick (coop_ev), before P1's event probe. D=0
     PHP
     REP #$30
-    PHA
     LDA.l !XPRB : CMP #$A55A : BNE +
-    LDA #$0000 : STA.l !XPRB      ; P2's probe did not return: it took an exit. Respawn P2 next to P1.
+    LDA #$0000 : STA.l !XPRB      ; P2's probe did not return: it took a hard exit (C0:450E). Respawn P2 next to P1.
     STA.l !P2SIG
+    BRL .no
 +   SEP #$20
-    LDA.l !CO_FLAG+1 : CMP #$02 : BEQ + : BRL .x
+    LDA.l !CO_FLAG+1 : CMP #$02 : BEQ + : BRL .no
 +   REP #$20
-    LDA.l !CO_FLAG : CMP #$02C0 : BEQ + : BRL .x
-+   LDA.l !CO_SIG : CMP #$5AA5 : BEQ + : BRL .x
-+   LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .x
-+   LDA.l !DOWN : BEQ + : BRL .x
-+   LDA.l !P2HID : BEQ + : BRL .x
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ + : BRL .no
++   LDA.l !CO_SIG : CMP #$5AA5 : BEQ + : BRL .no
++   LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .no
++   LDA.l !DOWN : BEQ + : BRL .no
++   LDA.l !P2HID : BEQ + : BRL .no
++   LDA $14DC : AND #$00FF : BNE + : BRL .no    ; P1 must be walking or standing (anim 1-12): a P1 that is mid-attack /
++   CMP #$000D : BCC + : BRL .no                ; special / hurt can never reach an exit in the 1P game (conservative)
 +   LDA.l !XARM : BNE .armed
     LDA.l !P2X : SEC : SBC.l !XSX : BPL + : EOR #$FFFF : INC
 +   CMP #$0010 : BCS .arm
     LDA.l !P2Y : SEC : SBC.l !XSY : BPL + : EOR #$FFFF : INC
 +   CMP #$0010 : BCS .arm
-    BRL .x
+    BRL .no
 .arm:
     LDA #$0001 : STA.l !XARM
 .armed:
-    LDA.l $00421A : AND #$0F00 : BNE + : BRL .x     ; pad 2 d-pad held: P2 walks into it
-+   PHX : PHY
-    LDA $0815 : PHA : STA.l !XP1X : LDA $0817 : PHA : STA.l !XP1Y
-    LDA $0819 : PHA : LDA $081B : PHA
-    LDA $0821 : PHA : LDA $0823 : PHA
-    LDA $00A7 : PHA               ; $A7/$A8: script-row edge state of P1's probe
-    LDA $0829 : PHA
-    LDA #$0000 : STA.l !XFIR
+    LDA.l $00421A : AND #$0F00 : BNE + : BRL .no    ; pad 2 d-pad held: P2 walks into it
++   LDA $0815 : STA.l !XSV+0 : STA.l !XP1X
+    LDA $0817 : STA.l !XSV+2 : STA.l !XP1Y
+    LDA $0819 : STA.l !XSV+4 : LDA $081B : STA.l !XSV+6
+    LDA $0821 : STA.l !XSV+8 : LDA $0823 : STA.l !XSV+10
+    LDA $00A7 : STA.l !XSV+12     ; $A7/$A8: script-row edge state of P1's probe
+    LDA $0829 : STA.l !XSV+14
+    LDA #$0000 : STA.l !XFIR : STA.l !XST2
     ; probe P2's candidate position (pos + step in the held direction), as P1's probe runs after its move and before
-    ; the wall check (exit tiles are usually inside the wall line). An 8 px stepper (Ryo) also probes the half step:
+    ; the wall check (exit tiles are usually inside the wall line). An 8 px stepper (Ryo) probes the half step first:
     ; P2 spawns on P1's 4 px grid, so its 8 px grid can straddle a one-tile trigger or the map-edge clamp.
     LDA.l !SPD : BEQ + : CMP #$0009 : BCC ++
 +   LDA #$0004
-++  CMP #$0005 : BCC .one
-    PHA
-    LDA #$0004 : STA.l !T+$0A
-    JSR .probe
-    PLA
-    TAX : LDA.l !XFIR : BNE .after : TXA
-.one:
-    STA.l !T+$0A
-    JSR .probe
-.after:
-    REP #$30
-    PLA : STA $0829
-    PLA : STA $00A7
-    PLA : STA $0823 : PLA : STA $0821
-    LDA.l !XFIR : BNE .fired
-    PLA : STA $081B : PLA : STA $0819
-    PLA : STA $0817 : PLA : STA $0815
-    BRA +
-.fired:                           ; an exit script ran and returned (op $10 moved P1): keep its position
-    PLA : PLA : PLA : PLA
-+   PLY : PLX
-.x: REP #$20
-    PLA
+++  CMP #$0005 : BCC +
+    STA.l !XST2
+    LDA #$0004
++   STA.l !XSTP
+    JSR coop_cand
     PLP
-    RTL
+    RTL                ; -> coop_ev2
+.no:
+    %leave($C0365A)    ; P1's probe
 
-.probe:                ; A16 X16, !T+$0A = step. Same clamps as C0:3489-34BC. An exit (C0:450E) does not return.
+coop_post:             ; P2's probe came back
+    PHP
+    REP #$30
+    LDA #$0000 : STA.l !XPRB
+    LDA.l !XSV+14 : STA $0829
+    LDA.l !XSV+12 : STA $00A7
+    LDA.l !XFIR : BNE .fired
+    LDA.l !XST2 : BEQ .done
+    STA.l !XSTP
+    LDA #$0000 : STA.l !XST2
+    JSR coop_cand
+    %leave(coop_ev2)   ; second probe, full step
+.done:
+    LDA.l !XSV+0 : STA $0815 : LDA.l !XSV+2 : STA $0817
+    LDA.l !XSV+4 : STA $0819 : LDA.l !XSV+6 : STA $081B
+    LDA.l !XSV+8 : STA $0821 : LDA.l !XSV+10 : STA $0823
+    %leave($C0365A)    ; P1's probe, as if nothing had happened
+.fired:                ; an exit script ran and returned (op $10 moved P1): keep its position; P1's probe (old room)
+    LDA $0815 : CLC : ADC #$0008 : STA $0821    ; is skipped this tick; probe point as C0:3307
+    LDA $0817 : CLC : ADC #$0020 : STA $0823
+    %leave($C0FF32)    ; RTS (end of chain): back to chain's JSR $3E5B / JSR $3320
+
+coop_cand:             ; A16 X16, !XSTP = step: $0815/$0817 = P2 + step in the pad-2 direction (clamps as C0:3489-34BC),
+                       ; probe point $0821/$0823 as C0:3307, !XPRB on
     LDA.l $00421A : XBA : AND #$000F : TAX
     LDA.l !P2X : STA $0815
     LDA.l p2_dxtab,x : AND #$00FF : BEQ .nx
     CMP #$0080 : BCC +
-    LDA $0815 : SEC : SBC.l !T+$0A : BMI .nx : BRA ++
-+   LDA $0815 : CLC : ADC.l !T+$0A : CMP $080D : BPL .nx
+    LDA $0815 : SEC : SBC.l !XSTP : BMI .nx : BRA ++
++   LDA $0815 : CLC : ADC.l !XSTP : CMP $080D : BPL .nx
 ++  STA $0815
 .nx:
     LDA.l !P2Y : STA $0817
     LDA.l p2_dytab,x : AND #$00FF : BEQ .ny
     CMP #$0080 : BCC +
-    LDA $0817 : SEC : SBC.l !T+$0A : BMI .ny : BRA ++
-+   LDA $0817 : CLC : ADC.l !T+$0A : CMP $080F : BPL .ny
+    LDA $0817 : SEC : SBC.l !XSTP : BMI .ny : BRA ++
++   LDA $0817 : CLC : ADC.l !XSTP : CMP $080F : BPL .ny
 ++  STA $0817
 .ny:
+    LDA $0815 : CLC : ADC #$0008 : STA $0821
+    LDA $0817 : CLC : ADC #$0020 : STA $0823
     LDA #$A55A : STA.l !XPRB
-    SEP #$20
-    %c0($C03307)                  ; probe point = (x+8, y+32)
-    %c0($C0365A)                  ; events (exits only, see coop_disp* / coop_scr)
-    REP #$30
-    LDA #$0000 : STA.l !XPRB
     RTS
-assert pc() <= $FED000
+assert pc() <= $FEC600
 
 ; =============================================================================================
 ; coop-sep: P2 may scroll the camera until P1 is 8 px from the screen edge (p2_cam / p2_camlim), i.e. beyond P1's
