@@ -272,6 +272,7 @@ coop_lbl:
 !HACC   = $7FF190     ; 7 bytes: refund-mode slots, HP lost not yet refunded (mod 3)
 !BHIT   = $7FF1A0     ; P2's current swing already hit the boss
 !BADJ   = $7FF1A2     ; 2 bytes: pending boss hit in hitbox 0/1 already cut to 2/3
+!BM     = 12          ; px margin around the phase-2 boss collision rect for P2's swing centre
 !BACC   = $7FF1A4     ; 2 bytes: boss damage carry (mod 3) per hitbox
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
@@ -1095,10 +1096,30 @@ p2_boss:               ; A16 X16, DB=$7E
     CMP #$D4 : BNE .no
     LDA $5013,x : CMP #$22 : BNE .no
     LDA $5014,x : CMP #$F4 : BNE .no
-    BRA .act
+    BRL .act
 .c8:                                   ; final boss phase 2 (C8 loop C0:77E8, one 16-bit HP at $0B00, damage C8:691B):
     LDA $5014,x : CMP #$A8 : BNE .no   ; same two hitbox objects, their +$13 pointer is C8:A80C/A838 (0) / C8:A834/A860 (1)
-    LDA $0B06 : CMP #$01 : BNE .pend   ; C8:691B only takes hits while $0B06 == 1: P2 posts none outside that
+    LDA $0B06 : CMP #$01 : BEQ .c8a  ; C8:691B only takes hits while $0B06 == 1: P2 posts none outside that
+.pj0:
+    BRL .pend
+.c8a:
+    LDA.l !BHIT : BNE .pj0
+    LDA.l !ATK : BEQ .pj0
+    LDA $5020,x : BNE .pj0
+    REP #$20                           ; P2's swing centre (as p2_swing: by facing and hero reach) must be inside the
+    PHX                                ; object's collision rect +$18/+$1A (x,y) +$1C/+$1E (w,h), the one P1's sword
+    LDA.l !P2HO : ASL #5 : STA.l !T+6  ; boxes are tested against, grown by !BM px on each side
+    LDA.l !P2FAC : AND #$000F : ASL : CLC : ADC.l !T+6 : TAX
+    LDA.l !P2X : CLC : ADC.w #$0010+!BM : CLC : ADC.l p2_afx,x : STA.l !T
+    LDA.l !P2Y : CLC : ADC.w #$001C+!BM : CLC : ADC.l p2_afy,x : STA.l !T+2
+    PLX
+    LDA $501C,x : CLC : ADC.w #!BM*2 : STA.l !T+6
+    LDA.l !T : SEC : SBC $5018,x : CMP.l !T+6 : BCS .pj
+    LDA $501E,x : CLC : ADC.w #!BM*2 : STA.l !T+6
+    LDA.l !T+2 : SEC : SBC $501A,x : CMP.l !T+6 : BCS .pj
+    BRL .post
+.pj:
+    BRL .pend
 .act:
     LDA.l !BHIT : BNE .pend
     LDA.l !ATK : BEQ .pend
@@ -1110,6 +1131,7 @@ p2_boss:               ; A16 X16, DB=$7E
     LDA $5009,x : CLC : ADC #$0030 : STA.l !T
     LDA.l !P2Y : CLC : ADC #$0010 : SEC : SBC $5003,x
     CMP.l !T : BCS .pend
+.post:
     SEP #$20
     LDA #$04 : STA $5020,x
     LDA #$03 : STA $5025,x
