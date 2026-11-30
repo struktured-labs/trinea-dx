@@ -1110,7 +1110,7 @@ p2_boss:               ; A16 X16, DB=$7E
     CMP #$D4 : BNE .no
     LDA $5013,x : CMP #$22 : BNE .no
     LDA $5014,x : CMP #$F4 : BNE .no
-    BRL .act
+    BRL .c8a                           ; phase 1: same aimed test as phase 2 (there +$18..+$1F equal the sprite bounds)
 .c8:                                   ; final boss phase 2 (C8 loop C0:77E8, one 16-bit HP at $0B00, damage C8:691B):
     LDA $5014,x : CMP #$A8 : BNE .no   ; same two hitbox objects, their +$13 pointer is C8:A80C/A838 (0) / C8:A834/A860 (1)
     LDA $0B06 : CMP #$01 : BEQ .c8a  ; C8:691B only takes hits while $0B06 == 1: P2 posts none outside that
@@ -1134,17 +1134,6 @@ p2_boss:               ; A16 X16, DB=$7E
     BRL .post
 .pj:
     BRL .pend
-.act:
-    LDA.l !BHIT : BNE .pend
-    LDA.l !ATK : BEQ .pend
-    LDA $5020,x : BNE .pend
-    REP #$20
-    LDA $5007,x : CLC : ADC #$0030 : STA.l !T
-    LDA.l !P2X : CLC : ADC #$0018 : SEC : SBC $5001,x
-    CMP.l !T : BCS .pend
-    LDA $5009,x : CLC : ADC #$0030 : STA.l !T
-    LDA.l !P2Y : CLC : ADC #$0010 : SEC : SBC $5003,x
-    CMP.l !T : BCS .pend
 .post:
     SEP #$20
     LDA #$04 : STA $5020,x
