@@ -379,6 +379,7 @@ p2_field:
     JSR p2_cam
     JSR p2_hpscale
     JSR p2_boss
+    JSR p2_bhurt
     LDA #$FFFF : STA.l !INS
     BRA .done
 .left:
@@ -1174,6 +1175,74 @@ p2_boss:               ; A16 X16, DB=$7E
     PHX : TYX : LDA #$00 : STA.l !BADJ,x : PLX
 .out:
     RTS
+
+; ---- final boss phase 2 hurts P2. The game tests P1 by hand in four routines (C8:619B body, C8:62D4 five shots at
+; $0B7C+8n, C8:6469 / C8:657F arms), one per boss state $0B06 = 1..4, against the hero position $143E/$1440, and
+; adds the damage into $0A27 (applied to P1 by C0:7877). Same boxes, same damage, same state gates here for P2's
+; position; the result goes through p2_ouch (life, 60 ticks of !INV, downed). A shot that hits P2 is used up, as
+; for P1. $0A27/$0A29 (P1's damage and hurt timer) are not touched.
+macro bhr(neg, pos, fail)      ; A = signed distance: inside if -neg < A < pos
+    BPL ?p
+    EOR #$FFFF : INC : CMP.w #<neg> : BCS <fail>
+    BRA ?k
+?p: CMP.w #<pos> : BCS <fail>
+?k:
+endmacro
+p2_bhurt:              ; A16 X16, DB=$7E
+    LDA.l !DOWN : BNE .x
+    LDA.l !INV : BNE .x
+    LDA $5514 : CMP #$C8A8 : BEQ +
+.x: RTS
++   LDA.l !P2X : CLC : ADC $143E : SEC : SBC $0815 : STA.l !T      ; P2 in the boss code's hero coordinates
+    LDA.l !P2Y : CLC : ADC $1440 : SEC : SBC $0817 : STA.l !T+2
+    LDA #$0000 : STA.l !T+4
+    LDA $0B06 : AND #$00FF
+    CMP #$0001 : BEQ .s1
+    CMP #$0002 : BNE + : BRL .s2
++
+    CMP #$0003 : BNE + : BRL .s3
++   CMP #$0004 : BNE .x : BRL .s4
+.s1:                                   ; C8:619B
+    LDA $0B02 : CLC : ADC #$0020 : SEC : SBC $0B10 : SEC : SBC.l !T : %bhr($0020,$0020,.s1b)
+    LDA $0B04 : CLC : ADC #$0010 : SEC : SBC $0B12 : SEC : SBC.l !T+2 : %bhr($0038,$0018,.s1b)
+    LDA #$0005 : STA.l !T+4
+.s1b:
+    LDA $0B02 : CLC : ADC #$0028 : SEC : SBC $0B10 : SEC : SBC.l !T : %bhr($0010,$0020,.s1c)
+    LDA $0B04 : CLC : ADC #$0050 : SEC : SBC $0B12 : SEC : SBC.l !T+2 : %bhr($0018,$0018,.s1c)
+    LDA #$000A : STA.l !T+4
+.s1c:
+    BRL .end
+.s2:                                   ; C8:62D4 (state 2 handler C8:6259 skips it while $0B6C == 1)
+    LDA $0B6C : AND #$00FF : CMP #$0001 : BNE + : BRL .end
++
+    LDX #$0000
+.sh:
+    LDA $0B7C,x : AND #$00FF : BEQ .nsh
+    LDA $0B7D,x : SEC : SBC $0B10 : SEC : SBC.l !T : %bhr($0008,$0018,.nsh)
+    LDA $0B7F,x : SEC : SBC $0B12 : SEC : SBC.l !T+2 : BMI .nsh
+    CMP #$0018 : BCS .nsh
+    LDA.l !T+4 : CLC : ADC #$0004 : STA.l !T+4
+    SEP #$20 : STZ $0B7C,x : REP #$20
+.nsh:
+    TXA : CLC : ADC #$0008 : TAX : CPX #$0028 : BCC .sh
+    BRL .end
+.s3:                                   ; C8:6469 (handler C8:640A: only while $0B5C != 0)
+    LDA $0B5C : AND #$00FF : BEQ .e3
+    LDA $0B5D : CLC : ADC #$0050 : SEC : SBC $0B10 : SEC : SBC.l !T : %bhr($0020,$0020,.e3)
+    LDA $0B5F : CLC : ADC #$0040 : SEC : SBC $0B12 : SEC : SBC.l !T+2 : %bhr($0020,$0028,.e3)
+    LDA #$0008 : STA.l !T+4
+.e3:
+    BRL .end
+.s4:                                   ; C8:657F (handler C8:6520: only while $0B64 != 0)
+    LDA $0B64 : AND #$00FF : BEQ .end
+    LDA $0B65 : CLC : ADC #$0010 : SEC : SBC $0B10 : SEC : SBC.l !T : %bhr($0020,$0020,.end)
+    LDA $0B67 : CLC : ADC #$0040 : SEC : SBC $0B12 : SEC : SBC.l !T+2 : %bhr($0020,$0028,.end)
+    LDA #$0008 : STA.l !T+4
+.end:
+    LDA.l !T+4 : BEQ +
+    JSR p2_ouch
+    REP #$30
++   RTS
 
 p2_slot: dw $1808,$1851,$189A,$18E3,$192C,$1975,$19BE
 p2_camfac: db 0,1,3,5,7     ; scroll dir 1 up,2 right,3 down,4 left -> facing
