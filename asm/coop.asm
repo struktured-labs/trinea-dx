@@ -1280,3 +1280,73 @@ sep_s2:
     PEA $0FA3
     JML $C10917
 assert pc() <= $FED000
+
+; ---- coop-sep, bosses: the D4 (final boss, $0900 parts) and C8 ($0B00) boss code reads the player's SCREEN position
+; $143E/$1440 at 12 + 10 places (SBC/CMP/LDA abs). Their operands now point at a boss target pair !BX/!BY.
+; Both boss loops are in C0: the D4 readers are all inside D4:E770 and D4:EE8C (JSL at C0:7748 / C0:774F), the C8 readers
+; inside C8:6087 (JSL at C0:7801). The JSLs at C0:7748 and C0:7801 go through sep_bossD / sep_bossC, which set the pair
+; right before the boss code runs: $143E/$1440 (P1), or P2's screen position when co-op is on, P2 is up and P2 is nearer
+; (|dx|+|dy|) to the centre of hitbox object 0 ($7E5500: +1/+3 screen xy, +7/+9 size, +$15 handler bank; none -> P1).
+; No cost outside the two boss loops. $143E/$1440 are not modified.
+!BX    = $1704
+!BY    = $1706
+!BTGT  = $7FF1B3      ; boss target this tick (0 = P1, 1 = P2), for QA
+macro bx(addr)
+org <addr>+1
+    dw !BX
+endmacro
+macro by(addr)
+org <addr>+1
+    dw !BY
+endmacro
+%bx($D4E7F6) : %bx($D4E97D) : %bx($D4EA89) : %bx($D4EBA3) : %bx($D4ECDE) : %bx($D4EE9A)
+%by($D4E80F) : %by($D4E989) : %by($D4EA9B) : %by($D4EBBC) : %by($D4ECF7) : %by($D4EEA2)
+%bx($C861B7) : %bx($C86208) : %bx($C862EF) : %bx($C86485) : %bx($C8659B)
+%by($C861D8) : %by($C86229) : %by($C8630C) : %by($C864A6) : %by($C865BC)
+org $C07748
+    JSL sep_bossD
+org $C07801
+    JSL sep_bossC
+
+org $FEC200
+sep_bossD:
+    JSR sep_btgt
+    JML $D4E770
+sep_bossC:
+    JSR sep_btgt
+    JML $C86087
+sep_btgt:              ; everything kept
+    PHP
+    REP #$30
+    PHA
+    LDA.l $7E143E : STA.l $7E0000+!BX
+    LDA.l $7E1440 : STA.l $7E0000+!BY
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ + : BRL .x
++   LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .x
++
+    LDA.l !DOWN : BEQ + : BRL .p1
++   LDA.l $7E5515 : AND #$00FF : BNE + : BRL .p1
++
+    LDA.l $7E5507 : LSR : CLC : ADC.l $7E5501 : STA.l !T+$00      ; hitbox centre
+    LDA.l $7E5509 : LSR : CLC : ADC.l $7E5503 : STA.l !T+$02
+    LDA.l !T+$00 : SEC : SBC.l $7E143E : BPL + : EOR #$FFFF : INC
++   STA.l !SVX
+    LDA.l !T+$02 : SEC : SBC.l $7E1440 : BPL + : EOR #$FFFF : INC
++   CLC : ADC.l !SVX : STA.l !SVX                                  ; distance to P1
+    LDA.l !P2X : SEC : SBC.l $7E0069 : STA.l !T+$04                ; P2 screen xy
+    LDA.l !P2Y : SEC : SBC.l $7E0067 : STA.l !T+$06
+    LDA.l !T+$00 : SEC : SBC.l !T+$04 : BPL + : EOR #$FFFF : INC
++   STA.l !SVY
+    LDA.l !T+$02 : SEC : SBC.l !T+$06 : BPL + : EOR #$FFFF : INC
++   CLC : ADC.l !SVY
+    CMP.l !SVX : BCS .p1
+    LDA.l !T+$04 : STA.l $7E0000+!BX
+    LDA.l !T+$06 : STA.l $7E0000+!BY
+    SEP #$20 : LDA #$01 : STA.l !BTGT : REP #$20
+    BRA .x
+.p1:
+    SEP #$20 : LDA #$00 : STA.l !BTGT : REP #$20
+.x: PLA
+    PLP
+    RTS
+assert pc() <= $FED000
