@@ -919,7 +919,7 @@ p2_ox:  dw 0,16,0,16,0,16, 0,16
 p2_oy:  dw 0,0,16,16,32,32, 32,32
 p2_tile: dw $88,$8A,$8C,$8E,$6C,$6E, $66,$68
 
-warnpc $FE9F00
+warnpc $FE9E00
 
 ; =============================================================================================
 ; P2 scrolls the camera (co-op only; called from p2_field at the frame end, so the flag-off path is untouched).
@@ -1023,3 +1023,43 @@ p2_hpscale:            ; A16 X16, DB=$7E
     RTS
 p2_slot: dw $1808,$1851,$189A,$18E3,$192C,$1975,$19BE
 p2_camfac: db 0,1,3,5,7     ; scroll dir 1 up,2 right,3 down,4 left -> facing
+
+; =============================================================================================
+; Co-op: P1's fatal hit is taken by P2 while P2 is up, so the story rescue (C1:64F3) only runs when both
+; are down. C1:015A is the death branch of the damage routine C1:0128 (after the C0:804B check), where
+; rumble.asm put JSL h_death : NOP. Same 5 bytes, now JSL coop_death : NOP; flag off -> JML h_death (same stack,
+; same RTL), +80 mc on the death path only.
+; Flag on, P2 spawned, not downed, life >= 2: P1 survives with half of P2's life (the hit is applied as a
+; normal hurt: return into C1:01AC = STA $10B6 / STZ $10BD / hurt effect / i-frames), and P2 goes down where
+; it stands (revive by touch or timer as usual).
+; =============================================================================================
+org $C1015A
+    JSL coop_death
+    NOP
+
+org $FE9E00
+coop_death:            ; A8 X? from C1:0154 SEP #$20; stack 1-3,s = C1:015D
+    LDA.l !CO_FLAG+1 : CMP #$02 : BEQ .cand
+.van:
+    JML h_death
+.cand:
+    REP #$20
+    LDA.l !CO_FLAG : CMP #$02C0 : BNE .v16
+    LDA.l !CO_SIG : CMP #$5AA5 : BNE .v16
+    LDA.l !P2SIG : CMP #$A55A : BNE .v16
+    LDA.l !DOWN : BNE .v16
+    SEP #$20
+    LDA.l !CO_P2 : CMP #$02 : BCC .van
+    LSR : PHA                      ; P1's new life = half of P2's
+    LDA #$00 : STA.l !CO_P2
+    REP #$20
+    LDA #!DOWNT : STA.l !DOWN
+    LDA #$0000 : STA.l !ATK : STA.l !INV
+    LDA #$01AB : STA 2,s           ; RTL -> C1:01AC (hurt path); 1,s is the pushed life
+    SEP #$20
+    PLA
+    RTL
+.v16:
+    SEP #$20
+    BRA .van
+warnpc $FE9F00
