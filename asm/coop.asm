@@ -1079,6 +1079,7 @@ p2_hpscale:            ; A16 X16, DB=$7E. Per enemy slot, once: HP < 170 -> x1.5
 ; +$20 = $04, +$25 = damage; D4:F422 applies it to the part it covers ($0963/$0964) next frame, with the game's own
 ; hit effect / kill. Co-op, frame end only: (1) P2's swing posts such a hit (3, once per swing) when P2 is at the
 ; hitbox; (2) every pending hit (P1's or P2's) is cut to 2/3 (mod-3 carry per hitbox) = boss HP x1.5.
+; The final boss's second phase (C8, HP $0B00) uses the same hitbox objects and pending-hit bytes: see .c8.
 p2_boss:               ; A16 X16, DB=$7E
     LDA.l !ATK : BNE +
     STA.l !BHIT            ; swing over: P2 may hit again
@@ -1090,9 +1091,15 @@ p2_boss:               ; A16 X16, DB=$7E
     RTS
 .one:
     SEP #$20
+    LDA $5015,x : CMP #$C8 : BEQ .c8
+    CMP #$D4 : BNE .no
     LDA $5013,x : CMP #$22 : BNE .no
     LDA $5014,x : CMP #$F4 : BNE .no
-    LDA $5015,x : CMP #$D4 : BNE .no
+    BRA .act
+.c8:                                   ; final boss phase 2 (C8 loop C0:77E8, one 16-bit HP at $0B00, damage C8:691B):
+    LDA $5014,x : CMP #$A8 : BNE .no   ; same two hitbox objects, their +$13 pointer is C8:A80C/A838 (0) / C8:A834/A860 (1)
+    LDA $0B06 : CMP #$01 : BNE .pend   ; C8:691B only takes hits while $0B06 == 1: P2 posts none outside that
+.act:
     LDA.l !BHIT : BNE .pend
     LDA.l !ATK : BEQ .pend
     LDA $5020,x : BNE .pend
