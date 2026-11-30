@@ -274,6 +274,10 @@ coop_lbl:
 !BADJ   = $7FF1A2     ; 2 bytes: pending boss hit in hitbox 0/1 already cut to 2/3
 !ATKW   = $7FF1A6     ; frames since P2's last swing began (cap 255)
 !NMIL   = $7FF1A8     ; NMI counter at the last co-op tick
+!SPPAD  = $7FF1AA     ; pad-2 X last tick
+!SPT    = $7FF1AC     ; P2 special: ticks until the blast (0 = none)
+!HDM    = $7FF1AE     ; damage for p2_hitenemy2
+!SPDLY  = 16          ; ticks between pad-2 X and the blast
 !BM     = 12          ; px margin around the phase-2 boss collision rect for P2's swing centre
 !BACC   = $7FF1A4     ; 2 bytes: boss damage carry (mod 3) per hitbox
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
@@ -669,6 +673,29 @@ p2_combat:
     REP #$30
     LDA.l !DOWN : BEQ + : RTS      ; downed: no attack, no damage
 +
+    ; ---- P2 special (prototype): pad-2 X, one of P2's special uses (!CO_P2+2). P1's specials (C0:9AF2 / BAA8 / D096,
+    ; one per hero) are long hero-state animations bound to P1's own state, sprite and position, ending in one
+    ; screen-wide hit of $32 on every enemy; they cannot be run for P2. Here: the use is spent, P2 is invulnerable,
+    ; and !SPDLY ticks later every live enemy takes the same $32 through the game's own hit/kill routines.
+    LDA.l $00421A : AND #$0040 : STA !T+$0A        ; JOY2L bit 6 = X
+    LDA.l !SPPAD : EOR #$FFFF : AND !T+$0A : STA !T+$0C
+    LDA !T+$0A : STA.l !SPPAD
+    LDA.l !SPT : BEQ .nosp
+    DEC : STA.l !SPT : BNE .spx
+    JSR p2_special
+    BRA .spx
+.nosp:
+    LDA !T+$0C : BEQ .spx
+    LDA.l !ATK : BNE .spx
+    SEP #$20
+    LDA.l !CO_P2+2 : BEQ .sp8
+    DEC : STA.l !CO_P2+2 : STA.l !CB_FLAG+5
+    REP #$20
+    LDA.w #!SPDLY : STA.l !SPT
+    LDA.w #!SPDLY+30 : STA.l !INV
+.sp8:
+    REP #$20
+.spx:
     LDA.l $00421A : XBA : AND #$00C0 : STA !T+$00   ; pad 2: B / Y (JOY2H)
     LDA.l !PPAD : EOR #$FFFF : AND !T+$00 : STA !T+$02
     LDA !T+$00 : STA.l !PPAD
@@ -723,13 +750,30 @@ p2_swing:
     CPX #$1A07 : BCC .e
     RTS
 
+p2_special:            ; A16 X16: every live enemy takes $32 (what P1's special does, measured on v1.2.2)
+    SEP #$20 : LDA #$32 : STA.l !HDM : REP #$20
+    LDX #$1808
+.e: SEP #$20
+    LDA $0045,x : BEQ .nx
+    LDA $001F,x : BEQ .nx : CMP #$FF : BEQ .nx
+    LDA $0040,x : AND #$01 : BNE .nx
+    REP #$20
+    JSR p2_hitenemy2
+.nx:
+    REP #$20
+    TXA : CLC : ADC #$0049 : TAX
+    CPX #$1A07 : BCC .e
+    RTS
+
 p2_hitenemy:           ; X = enemy struct. Mirrors C1:43E1 (4 damage, always doubled since #13)
+    SEP #$20 : LDA #$08 : STA.l !HDM : REP #$20
+p2_hitenemy2:          ; damage in !HDM
     PHX
     PHD
     LDA #$0000 : TCD
     SEP #$20
     LDA $2A : PHA
-    LDA #$08 : STA $2A     ; 4 doubled: since v1.1.3 (#13) C1:43C3 always takes the Normal path
+    LDA.l !HDM : STA $2A   ; sword: 8 (4 doubled: since v1.1.3 (#13) C1:43C3 always takes the Normal path); special: $32
     LDA $001F,x : CMP $2A : BCS .dmg
     JSL $E70349            ; death sound, marks +$40
     LDA #$00 : STA $001F,x
