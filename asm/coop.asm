@@ -347,6 +347,7 @@ p2_field:
     LDA #$7E
     PHA
     PLB
+    LDA $0406 : CMP #$05 : BNE .hide   ; not plain field play (dialogue/town $80, death $06, exits): P2 hidden
     LDX #$0000             ; hero drawn this tick? (an OAM entry using tile $100)
 -   LDA $2002,x : BNE +
     LDA $2003,x : LSR : BCC +
@@ -375,6 +376,11 @@ p2_field:
     CMP #$10 : BCC .done
     REP #$20
     LDA #$0000 : STA.l !P2SIG   ; respawn next to P1 when the hero reappears
+    STA.l !HPMK : STA.l !HPMK+2 : STA.l !HPMK+4 : STA.l !HPMK+6   ; new room: rescan enemy slots
+    SEP #$20
+    LDA $0406 : CMP #$06 : BNE .done   ; both down -> rescue: P2 comes back up with P1
+    REP #$20
+    LDA #$0000 : STA.l !DOWN
 .done:
     REP #$30
     PLD
@@ -919,7 +925,7 @@ p2_ox:  dw 0,16,0,16,0,16, 0,16
 p2_oy:  dw 0,0,16,16,32,32, 32,32
 p2_tile: dw $88,$8A,$8C,$8E,$6C,$6E, $66,$68
 
-warnpc $FE9E00
+assert pc() <= $FEC000
 
 ; =============================================================================================
 ; P2 scrolls the camera (co-op only; called from p2_field at the frame end, so the flag-off path is untouched).
@@ -1008,9 +1014,10 @@ p2_hpscale:            ; A16 X16, DB=$7E
     LDA $0045,x : BNE +
     TYX : LDA #$00 : STA.l !HPMK,x : BRA .nx0       ; empty slot: forget
 +   TYX : LDA.l !HPMK,x : BNE .nx0                   ; already scaled
-    LDA #$01 : STA.l !HPMK,x
     REP #$20 : TYA : ASL : TAX : LDA.l p2_slot,x : TAX : SEP #$20
-    LDA $001F,x : BEQ .nx : CMP #$FF : BEQ .nx
+    LDA $001F,x : BEQ .nx : CMP #$FF : BEQ .nx    ; HP not set yet: look again next tick
+    PHX : TYX : LDA #$01 : STA.l !HPMK,x : PLX
+    LDA $001F,x
     LSR : CLC : ADC $001F,x : BCC + : LDA #$FE
 +   STA $001F,x
     BRA .nx
@@ -1033,11 +1040,12 @@ p2_camfac: db 0,1,3,5,7     ; scroll dir 1 up,2 right,3 down,4 left -> facing
 ; normal hurt: return into C1:01AC = STA $10B6 / STZ $10BD / hurt effect / i-frames), and P2 goes down where
 ; it stands (revive by touch or timer as usual).
 ; =============================================================================================
+assert pc() <= $FEC000   ; end of the FE9000 block (p2_*), coop_death below
 org $C1015A
     JSL coop_death
     NOP
 
-org $FE9E00
+org $FEC000
 coop_death:            ; A8 X? from C1:0154 SEP #$20; stack 1-3,s = C1:015D
     LDA.l !CO_FLAG+1 : CMP #$02 : BEQ .cand
 .van:
@@ -1062,4 +1070,4 @@ coop_death:            ; A8 X? from C1:0154 SEP #$20; stack 1-3,s = C1:015D
 .v16:
     SEP #$20
     BRA .van
-warnpc $FE9F00
+assert pc() <= $FED000
