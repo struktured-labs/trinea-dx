@@ -250,7 +250,7 @@ coop_lbl:
 !S     = $7F8040      ; scratch $7F8040-$7F805F
 !T     = $7F8060      ; scratch $7F8060-$7F806F
 !SPD   = $7F8030
-!PADOFF = "BRA + : + : NOP : NOP : NOP : NOP : NOP"
+!PADOFF = "NOP : NOP : NOP : NOP : SEP #$00"   ; 66 mc; with the 56-mc pad-2 test the off path = v1.1.1 pad (78) + 44
 !P2HID = $7F8032      ; ticks the hero has been hidden
 !INS   = $7F8034      ; OAM insert offset for p2_put ($FFFF = append)
 !ATK   = $7F8036      ; P2 swing frames left
@@ -261,6 +261,9 @@ coop_lbl:
 !P2FT   = $7F8070     ; P2's frame table (CE: offset, from CE:(h-1)*4)
 !P2AL   = $7F8072     ; P2's anim list (CE:(h-1)*4+2)
 !P2HO   = $7F8074     ; (h-1): index into the per-hero tables
+!DOWN   = $7F8076     ; P2 downed: ticks left until auto-revive (0 = up)
+!DOWNT  = 300         ; ~20 s at the normal 4-frame tick
+!REVR   = $0018       ; P1 within 24 px (both axes) of downed P2 revives it
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
 ; NMI wait: LDA #$32 : JMP $8D77. We take over those 5 bytes, so the credits, ending and every other
@@ -287,10 +290,12 @@ p2_fw:                 ; A8. Stack: 90CF's caller return
     LDA $01CC : AND #$80 : BNE .blank
     LDA.l !CO_FLAG+1 : CMP #$02 : BEQ p2_cand   ; 8-bit pre-tests: keep the off path short
     LDA.l !CB_FLAG+1 : CMP #$02 : BEQ p2_cand
+    LDA.l $7E086E : AND #$10 : BNE p2_join        ; pad 2 Start: drop in
     !PADOFF
     JML !C0SPIN
 .blank:
     JML $C08D8B
+p2_join: BRL p2_join2
 p2_cand:
     REP #$20
     LDA 2,s            ; 90CF's caller (C0:800C jumps in from elsewhere; skip it)
@@ -305,6 +310,26 @@ p2_cand:
 p2_no:
     SEP #$20
     JML !C0SPIN
+p2_join2:               ; pad 2 pressed Start on the field with co-op off: turn co-op on, P2 = P1's stats
+    LDA $00F0 : BEQ + : BRL p2_no
++                         ; not in the attract demo
+    REP #$20
+    LDA 2,s
+    CMP #$80A5 : BEQ +
+    CMP #$80D4 : BEQ +
+    CMP #$8453 : BEQ +
+    BRL p2_no
++   SEP #$20
+    LDA $10B7 : STA.l !CO_P2 : STA.l !CO_P2+1     ; full life
+    LDA $10B8 : STA.l !CO_P2+2
+    LDA #$00 : STA.l !CO_TURN
+    REP #$20
+    LDA #$02C0 : STA.l !CO_FLAG
+    LDA #$5AA5 : STA.l !CO_SIG
+    LDA #$0000 : STA.l !P2SIG : STA.l !DOWN       ; spawn next to P1
+    LDX #$0006
+-   LDA.l !CO_FLAG,x : STA.l !CB_FLAG,x : DEX : DEX : BPL -
+    BRL p2_cand
 p2_field:
     SEP #$20
     LDA $0084 : BNE +  ; NMI already took this frame (tiny race): just leave
@@ -363,7 +388,13 @@ p2_spawn:              ; A16 X16
     LDA #$0000 : STA.l !ATK
     LDA #$00C0 : STA.l !PPAD      ; a held button must be released first
     LDA #$A55A : STA.l !P2SIG
-    JSR p2_hero
+    LDA.l !DOWN : BNE +
+    SEP #$20
+    LDA.l !CO_P2 : BNE ++
+    LDA.l !CO_P2+1 : LSR : BNE +++ : INC
++++ STA.l !CO_P2
+++  REP #$20
++   JSR p2_hero
     JSR p2_palpick
     RTS
 
@@ -442,6 +473,14 @@ p2_tick:
     LDA $1DEF,x : BEQ +
     JSR p2_palpick
 +   REP #$30
+    LDA.l !DOWN : BEQ .up
+    JSR p2_downed
+    BCC .up                        ; revived this tick
+    LDA.l !P2FAC : AND #$000F : CMP #$0009 : BCC + : LDA #$0005
++   STA.l !P2T2                    ; hold the facing's frame
+    LDA #$0001 : STA !T+$04
+    BRL .leash
+.up:
     LDA.l !ATK : BEQ +
     LDA.l !P2HO : TAX : LDA.l p2_atkbase,x : AND #$00FF : STA !T+$06
     LDA.l !P2FAC : AND #$000F : TAX : LDA.l p2_atkanim,x : AND #$00FF : CLC : ADC !T+$06 : STA.l !P2T2   ; hero's B anims
@@ -498,6 +537,23 @@ p2_tick:
     LDA $0815 : STA.l !P2X : LDA $0817 : STA.l !P2Y        ; then regroup on P1
 .lok:
     JSR p2_anim
+    RTS
+
+p2_downed:             ; A16 X16. C=1 still down, C=0 revived now (half life, 2 s invulnerable)
+    DEC : STA.l !DOWN : BEQ .rev
+    LDA $0815 : SEC : SBC.l !P2X : JSR p2_abs : CMP #!REVR : BCS .still
+    LDA $0817 : SEC : SBC.l !P2Y : JSR p2_abs : CMP #!REVR : BCS .still
+.rev:
+    LDA #$0000 : STA.l !DOWN
+    SEP #$20
+    LDA.l !CO_P2+1 : LSR : BNE + : INC
++   STA.l !CO_P2
+    REP #$20
+    LDA #$0078 : STA.l !INV
+    CLC
+    RTS
+.still:
+    SEC
     RTS
 
 ; [P2T0,P2T1] = candidate x,y. Foot box x..x+31, y+32..y+47 against the 8px wall grid at 7F:D000.
@@ -572,6 +628,8 @@ p2_script:             ; X = CE address of current entry
 ; +$23 contact damage). Same damage path as the hero's sword (C1:43E1): E7:030E / E7:0349.
 p2_combat:
     REP #$30
+    LDA.l !DOWN : BEQ + : RTS      ; downed: no attack, no damage
++
     LDA $086E : AND #$00C0 : STA !T+$00           ; pad 2: B / Y
     LDA.l !PPAD : EOR #$FFFF : AND !T+$00 : STA !T+$02
     LDA !T+$00 : STA.l !PPAD
@@ -616,15 +674,14 @@ p2_swing:
     CPX #$1A07 : BCC .e
     RTS
 
-p2_hitenemy:           ; X = enemy struct. Mirrors C1:43E1 (4 damage, doubled by $10BF)
+p2_hitenemy:           ; X = enemy struct. Mirrors C1:43E1 (4 damage, always doubled since #13)
     PHX
     PHD
     LDA #$0000 : TCD
     SEP #$20
     LDA $2A : PHA
-    LDA #$04 : STA $2A
-    LDA $10BF : BEQ + : ASL $2A
-+   LDA $001F,x : CMP $2A : BCS .dmg
+    LDA #$08 : STA $2A     ; 4 doubled: since v1.1.3 (#13) C1:43C3 always takes the Normal path
+    LDA $001F,x : CMP $2A : BCS .dmg
     JSL $E70349            ; death sound, marks +$40
     LDA #$00 : STA $001F,x
     BRA .d
@@ -684,11 +741,11 @@ p2_ouch:               ; A = damage
     STA.l !CO_P2
     REP #$20
     RTS
-.dead:                 ; down: back next to P1 with full life, 2 s of invulnerability
-    LDA.l !CO_P2+1 : STA.l !CO_P2
+.dead:                 ; down: P2 lies where it fell until P1 touches it or !DOWNT ticks pass
+    LDA #$00 : STA.l !CO_P2
     REP #$20
-    LDA #$0078 : STA.l !INV
-    LDA #$0000 : STA.l !P2SIG
+    LDA #!DOWNT : STA.l !DOWN
+    LDA #$0000 : STA.l !ATK : STA.l !INV
     RTS
 
 ; ---- drawing ------------------------------------------------------------------------------
@@ -714,6 +771,7 @@ p2_draw:
     REP #$30
     LDA.l !P2DRT : BEQ + : RTS        ; frame not uploaded yet: don't show stale tiles
 +   LDA.l !INV : AND #$0004 : BEQ + : RTS   ; hit blink
++   LDA.l !DOWN : AND #$0002 : BEQ + : RTS  ; downed blink
 +
     LDA.l !P2X : SEC : SBC $0069 : CLC : ADC.l !P2DX : STA !S+$F0   ; screen x
     LDA.l !P2Y : SEC : SBC $0067 : CLC : ADC.l !P2DY : STA !S+$F2   ; screen y
