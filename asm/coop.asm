@@ -1242,13 +1242,16 @@ coop_disp_ht: %disp($C03DE9, coop_allow_t)
 coop_disp_vr: %disp($C03997, coop_allow_r)
 coop_disp_vt: %disp($C039AD, coop_allow_t)
 coop_allow_r: dw 1,0,1,0                 ; row events P2 may fire: exit, script (exit scripts only, see coop_scr)
-coop_allow_t: dw 1,1,1,0,0,0,1,0         ; tile events: exit at tile, exit in rect, script
+coop_allow_t: dw 1,1,0,0,0,0,1,0         ; tile events: exit at tile, exit in rect, script
     dw 0,0,0,0,0,0,0,0
 
 ; C0:0D70 starts the field script [$9F],y (id; table $7FCE00, bank E1/E2/E3 by $0405) unless $A8 (a script row was
 ; matched last tick) or it is the current one ($0865). Scripts are generic: room changes (op $10 room,?,x8,y8,?,?),
-; dialogue (op $01), flag branches (op $09 flag,script)... In P2's probe only an EXIT script may start: after any
-; number of leading op-$09 branches the next op is $10. (A branch taken to a dialogue script still shows it, as it
+; dialogue (op $01), flag branches (op $09 flag,script), door tile animation (op $24 ... $FF)... In P2's probe only
+; an EXIT script may start: after any number of leading op-$09 branches / op-$24 door animations / op $18 / op-$06
+; gotos (followed, 2 hops) the next op is $10 (room, $0064, x/8, y/8, facing)
+; (forest maze exits: B4 = 09 1B C7 09 1A B8 10 71 00 0E 06 05; house door BE = 24 .. FF 09 1B EF 09 1A C2 18 06 C1,
+; C1 = 10 0C 00 0E 14 01 + the cutscene inside the house). (A branch taken to a dialogue script still shows it, as it
 ; would for P1.) P1's own position is put back first, so the script never sees P1 at P2's spot; $A8 is ignored
 ; (it is P1's edge state): the $0865 compare is what stops a refire.
 coop_scr:              ; M=0 from the dispatch (or M=1 via tile type 6); Y -> script id
@@ -1268,11 +1271,25 @@ coop_scr:              ; M=0 from the dispatch (or M=1 via tile type 6); Y -> sc
 .e1: LDA #$E1 : BRA .b
 .e2: LDA #$E2
 .b: STA $2A
+    LDA #$00 : STA.l !T+$0C
     LDY #$0001         ; past the id byte
 .lp:
     LDA [$28],y : CMP #$10 : BEQ .yes
-    CMP #$09 : BNE .no
-    INY : INY : INY : CPY #$0020 : BCC .lp
+    CMP #$09 : BEQ .s3
+    CMP #$18 : BNE + : INY : BRA .lp     ; op $18: STZ $0865
++   CMP #$06 : BEQ .s6
+    CMP #$24 : BNE .no
+-   INY : CPY #$0040 : BCS .no    ; op $24 (door tiles): data up to $FF
+    LDA [$28],y : CMP #$FF : BNE -
+    INY : BRA .lp
+.s3:
+    INY : INY : INY : CPY #$0040 : BCC .lp
+    BRA .no
+.s6:                   ; op $06 id: continue in script id (at most 2 hops)
+    LDA.l !T+$0C : INC : STA.l !T+$0C : CMP #$03 : BCS .no
+    INY : LDA [$28],y
+    REP #$20 : AND #$00FF : ASL : TAX : LDA.l $7FCE00,x : STA $28 : SEP #$20
+    LDY #$0001 : BRA .lp
 .no:
     CLC : BRA +
 .yes:
@@ -1290,6 +1307,7 @@ coop_scr:              ; M=0 from the dispatch (or M=1 via tile type 6); Y -> sc
 +   REP #$20
     LDA.l !XP1X : STA $0815 : LDA.l !XP1Y : STA $0817
     LDA #$0001 : STA.l !XFIR
+    LDA #$0000 : STA.l !P2SIG     ; P2 respawns next to P1 (also when the script goes on into a cutscene)
     SEP #$20
     LDA [$9F],y
     JML $C00D7E        ; STA $0406 : STA $0865 : JSR $0D90 (run it) ...
