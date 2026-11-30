@@ -273,6 +273,13 @@ coop_lbl:
 !BHIT   = $7FF1A0     ; P2's current swing already hit the boss
 !BADJ   = $7FF1A2     ; 2 bytes: pending boss hit in hitbox 0/1 already cut to 2/3
 !BACC   = $7FF1A4     ; 2 bytes: boss damage carry (mod 3) per hitbox
+!XPRB   = $7FF1A6     ; $A55A while the event probe runs on P2's position (only exits dispatch then)
+!XARM   = $7FF1A8     ; P2 exits armed (P2 moved >= 16 px from its spawn point)
+!XSX    = $7FF1AA     ; P2 spawn x/y
+!XSY    = $7FF1AC
+!XP1X   = $7FF1AE     ; P1's real x/y while $0815/$0817 hold P2's probe position
+!XP1Y   = $7FF1B0
+!XFIR   = $7FF1B2     ; P2's probe started a script (P1's position is then the script's business)
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
@@ -406,6 +413,8 @@ p2_spawn:              ; A16 X16
     LDA #$0000 : STA.l !ATK
     LDA #$00C0 : STA.l !PPAD      ; a held button must be released first
     LDA #$A55A : STA.l !P2SIG
+    LDA.l !P2X : STA.l !XSX : LDA.l !P2Y : STA.l !XSY
+    LDA #$0000 : STA.l !XARM
     LDA.l !DOWN : BNE +
     SEP #$20
     LDA.l !CO_P2 : BNE ++
@@ -1175,4 +1184,187 @@ coop_death:            ; A8 X? from C1:0154 SEP #$20; stack 1-3,s = C1:015D
 .v16:
     SEP #$20
     BRA .van
+assert pc() <= $FED000
+
+; =============================================================================================
+; coop-sep: P2 triggers room exits (mid-frame hooks: this track is NOT cycle-identical to v1.2.2 with co-op off).
+; The hero tick (C0:3187 -> chain C0:FF26) runs the event probe C0:365A on ($0821,$0823) = P1 (x+8, y+32):
+; it walks the room's event list (C3:[room*2]) and dispatches through four JMP (table,x):
+;   row/column events  C0:3994 (table 3997, vertical maps) / C0:3DD0 (3DD3, horizontal): 0 = exit (468B -> 450E),
+;                      1 = object trigger (3E4F -> C1:47DB), 2 = field script (0D70)
+;   tile events        C0:39AA (39AD) / C0:3DE6 (3DE9): 0 = exit at a tile (4594/44DA), 1 = exit in a rect (4477),
+;                      2 = 2B45/27B6, 3/7 = none, 4 = object trigger (3E1B), 5 = slow ground (3E10), 6 = script at a tile (0D3F -> 0D70)
+; The exit itself (C0:450E) loads the room, puts P1 at the entry point, resets the stack and jumps to the main loop.
+; P2: before P1's probe, the same probe is run with P2's position in $0815/$0817 (then restored) and !XPRB = $A55A;
+; the four dispatch sites go through coop_disp*, which in that mode only lets exit types through (row types 0/2,
+; tile types 0/1/6; 2 and 6 are script triggers, filtered to exit scripts by coop_scr). So P2 fires exits and
+; nothing else (no object triggers, dialogue-only scripts, slow ground, tile type 2).
+; If an exit fires the probe never returns: !XPRB is still set at the next tick -> P2 respawns next to P1.
+; Conditions: co-op on, P2 spawned, up, hero visible, pad-2 d-pad held, and armed: P2 has been >= 16 px away from its
+; spawn point (P2 spawns at P1+16 right after a room change, possibly on the way back; holding the d-pad through
+; the fade must not bounce the party back).
+; =============================================================================================
+org $C0FF29            ; chain (options.asm): JSR $365A
+    JSR coop_ev
+org $C0FF48            ; free zeros in C0 ($FF48-$FF55)
+coop_ev:
+    JSL coop_exit
+    JMP $365A
+assert pc() <= $C0FF56
+
+org $C03DCB            ; AND #$00FF : ASL : TAX : JMP ($3DD3,x)
+    JML coop_disp_hr : NOP #4
+org $C03DE1            ; AND #$00FF : ASL : TAX : JMP ($3DE9,x)
+    JML coop_disp_ht : NOP #4
+org $C0398F            ; AND #$00FF : ASL : TAX : JMP ($3997,x)
+    JML coop_disp_vr : NOP #4
+org $C039A5            ; AND #$00FF : ASL : TAX : JMP ($39AD,x)
+    JML coop_disp_vt : NOP #4
+
+macro disp(tbl, allow)  ; A16 X16, A = event type (high byte junk), PHP of the caller on the stack
+    AND #$00FF : ASL : TAX
+    LDA.l !XPRB : CMP #$A55A : BNE +
+    LDA.l <allow>,x : BNE +
+    SEP #$20
+    JML $C04508        ; LDA #$00 : PLP : RTS  ("no match")
++   SEP #$20 : LDA #$C0 : PHA : REP #$20
+    LDA.l <tbl>,x : DEC : PHA
+    RTL                ; -> C0:handler, M=0 as at the original JMP
+endmacro
+
+org $C00D70            ; script trigger (row type 2, tile type 6): SEP #$20 : LDA $00A8 (: BNE $0D87)
+    JML coop_scr
+    NOP
+
+org $FEC100
+coop_disp_hr: %disp($C03DD3, coop_allow_r)
+coop_disp_ht: %disp($C03DE9, coop_allow_t)
+coop_disp_vr: %disp($C03997, coop_allow_r)
+coop_disp_vt: %disp($C039AD, coop_allow_t)
+coop_allow_r: dw 1,0,1,0                 ; row events P2 may fire: exit, script (exit scripts only, see coop_scr)
+coop_allow_t: dw 1,1,1,0,0,0,1,0         ; tile events: exit at tile, exit in rect, script
+    dw 0,0,0,0,0,0,0,0
+
+; C0:0D70 starts the field script [$9F],y (id; table $7FCE00, bank E1/E2/E3 by $0405) unless $A8 (a script row was
+; matched last tick) or it is the current one ($0865). Scripts are generic: room changes (op $10 room,?,x8,y8,?,?),
+; dialogue (op $01), flag branches (op $09 flag,script)... In P2's probe only an EXIT script may start: after any
+; number of leading op-$09 branches the next op is $10. (A branch taken to a dialogue script still shows it, as it
+; would for P1.) P1's own position is put back first, so the script never sees P1 at P2's spot; $A8 is ignored
+; (it is P1's edge state): the $0865 compare is what stops a refire.
+coop_scr:              ; M=0 from the dispatch (or M=1 via tile type 6); Y -> script id
+    REP #$20
+    LDA.l !XPRB : CMP #$A55A : BEQ .p2
+    SEP #$20
+    LDA $00A8
+    JML $C00D75        ; BNE $0D87 ...
+.p2:
+    PHY : PHX
+    LDA $28 : PHA : LDA $2A : PHA
+    LDA [$9F],y : AND #$00FF : ASL : TAX
+    LDA.l $7FCE00,x : STA $28
+    SEP #$20
+    LDA $0405 : BEQ .e1 : CMP #$02 : BEQ .e2
+    LDA #$E3 : BRA .b
+.e1: LDA #$E1 : BRA .b
+.e2: LDA #$E2
+.b: STA $2A
+    LDY #$0001         ; past the id byte
+.lp:
+    LDA [$28],y : CMP #$10 : BEQ .yes
+    CMP #$09 : BNE .no
+    INY : INY : INY : CPY #$0020 : BCC .lp
+.no:
+    CLC : BRA +
+.yes:
+    SEC
++   REP #$20
+    PLA : STA $2A : PLA : STA $28
+    PLX : PLY
+    BCS .fire
+    SEP #$20
+    JML $C00D87        ; as "already matched": LDA #$01 : STA $A7 : LDA #$FF : PLP : RTS
+.fire:
+    SEP #$20
+    LDA [$9F],y : CMP $0865 : BNE +
+    JML $C00D87        ; the current script: nothing to do
++   REP #$20
+    LDA.l !XP1X : STA $0815 : LDA.l !XP1Y : STA $0817
+    LDA #$0001 : STA.l !XFIR
+    SEP #$20
+    LDA [$9F],y
+    JML $C00D7E        ; STA $0406 : STA $0865 : JSR $0D90 (run it) ...
+
+coop_exit:             ; from the hero tick, before P1's event probe. Any M, X16; D=0. All registers preserved.
+    PHP
+    REP #$30
+    PHA
+    LDA.l !XPRB : CMP #$A55A : BNE +
+    LDA #$0000 : STA.l !XPRB      ; P2's probe did not return: it took an exit. Respawn P2 next to P1.
+    STA.l !P2SIG
++   SEP #$20
+    LDA.l !CO_FLAG+1 : CMP #$02 : BEQ + : BRL .x
++   REP #$20
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ + : BRL .x
++   LDA.l !CO_SIG : CMP #$5AA5 : BEQ + : BRL .x
++   LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .x
++   LDA.l !DOWN : BEQ + : BRL .x
++   LDA.l !P2HID : BEQ + : BRL .x
++   LDA.l !XARM : BNE .armed
+    LDA.l !P2X : SEC : SBC.l !XSX : BPL + : EOR #$FFFF : INC
++   CMP #$0010 : BCS .arm
+    LDA.l !P2Y : SEC : SBC.l !XSY : BPL + : EOR #$FFFF : INC
++   CMP #$0010 : BCS .arm
+    BRL .x
+.arm:
+    LDA #$0001 : STA.l !XARM
+.armed:
+    LDA.l $00421A : AND #$0F00 : BNE + : BRL .x     ; pad 2 d-pad held: P2 walks into it
++   PHX : PHY
+    LDA $0815 : PHA : STA.l !XP1X : LDA $0817 : PHA : STA.l !XP1Y
+    LDA $0819 : PHA : LDA $081B : PHA
+    LDA $0821 : PHA : LDA $0823 : PHA
+    LDA $00A7 : PHA               ; $A7/$A8: area-event edge state of P1's probe
+    LDA $0829 : PHA
+    ; probe P2's candidate position (pos + step in the held direction), as P1's probe runs after its move and before
+    ; the wall check (exit tiles are usually inside the wall line). Same clamps as C0:3489-34BC.
+    LDA.l !SPD : BEQ + : CMP #$0009 : BCC ++
++   LDA #$0004
+++  STA.l !T+$0A
+    LDA.l $00421A : XBA : AND #$000F : TAX
+    LDA.l !P2X : STA $0815
+    LDA.l p2_dxtab,x : AND #$00FF : BEQ .nx
+    CMP #$0080 : BCC +
+    LDA $0815 : SEC : SBC.l !T+$0A : BMI .nx : BRA ++
++   LDA $0815 : CLC : ADC.l !T+$0A : CMP $080D : BPL .nx
+++  STA $0815
+.nx:
+    LDA.l !P2Y : STA $0817
+    LDA.l p2_dytab,x : AND #$00FF : BEQ .ny
+    CMP #$0080 : BCC +
+    LDA $0817 : SEC : SBC.l !T+$0A : BMI .ny : BRA ++
++   LDA $0817 : CLC : ADC.l !T+$0A : CMP $080F : BPL .ny
+++  STA $0817
+.ny:
+    LDA #$0000 : STA.l !XFIR
+    LDA #$A55A : STA.l !XPRB
+    SEP #$20
+    %c0($C03307)                  ; probe point = (x+8, y+32)
+    %c0($C0365A)                  ; events (exits only, see coop_disp*). An exit does not return.
+    REP #$30
+    LDA #$0000 : STA.l !XPRB
+    PLA : STA $0829
+    PLA : STA $00A7
+    PLA : STA $0823 : PLA : STA $0821
+    LDA.l !XFIR : BNE .fired
+    PLA : STA $081B : PLA : STA $0819
+    PLA : STA $0817 : PLA : STA $0815
+    BRA +
+.fired:                           ; an exit script ran and returned (op $10 moved P1): keep its position,
+    PLA : PLA : PLA : PLA         ; P2 respawns next to P1
+    LDA #$0000 : STA.l !P2SIG
++   PLY : PLX
+.x: REP #$20
+    PLA
+    PLP
+    RTL
 assert pc() <= $FED000
