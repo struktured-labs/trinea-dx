@@ -280,6 +280,16 @@ coop_lbl:
 !SPDLY  = 16          ; ticks between pad-2 X and the blast
 !BM     = 12          ; px margin around the phase-2 boss collision rect for P2's swing centre
 !BACC   = $7FF1A4     ; 2 bytes: boss damage carry (mod 3) per hitbox
+!XPRB   = $7FF1D0     ; $A55A while the event probe runs on P2's position (only exits dispatch then)
+!XARM   = $7FF1D2     ; P2 exits armed (P2 moved >= 16 px from its spawn point)
+!XSX    = $7FF1D4     ; P2 spawn x/y
+!XSY    = $7FF1D6
+!XP1X   = $7FF1D8     ; P1's real x/y while $0815/$0817 hold P2's probe position
+!XP1Y   = $7FF1DA
+!XFIR   = $7FF1DC     ; P2's probe started a script (P1's position is then the script's business)
+!XSV  = $7FF1E0        ; 8 words: $0815 $0817 $0819 $081B $0821 $0823 $00A7 $0829   ($7FF1B4-$7FF1DF is left free:
+!XSTP = $7FF1F0        ; step of the probe being run                               the merge puts targeting vars there)
+!XST2 = $7FF1F2        ; pending second probe step (8 px stepper: 4 first, then 8), 0 = none
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
@@ -414,6 +424,8 @@ p2_spawn:              ; A16 X16
     LDA #$0000 : STA.l !ATK
     LDA #$00C0 : STA.l !PPAD      ; a held button must be released first
     LDA #$A55A : STA.l !P2SIG
+    LDA.l !P2X : STA.l !XSX : LDA.l !P2Y : STA.l !XSY
+    LDA #$0000 : STA.l !XARM
     LDA.l !DOWN : BNE +
     SEP #$20
     LDA.l !CO_P2 : BNE ++
@@ -1014,20 +1026,51 @@ assert pc() <= $FEC000
 p2_cam:                ; A16 X16, D=$1400, DB=$7E
     LDA $0067 : CMP $0832 : BEQ + : BRL .x        ; P1 scrolled this tick
 +   LDA $0069 : CMP $0834 : BEQ + : BRL .x
-+   LDA.l !DOWN : BEQ + : BRL .x                  ; a downed P2 doesn't drag the camera
 +   LDA $0825 : AND #$00FF : STA.l !P2T0          ; step (as C0:3385)
-    SEP #$20 : LDA $007B : REP #$20 : BEQ + : BRL .h
+    ; coop-sep guard: P1 less than 8 px from the screen edge on the scroll axis (P2 pushed the camera and P1 then left
+    ; the map's scroll band $0811..$0813, where C0:3320 does nothing): scroll back toward P1, inside the camera range
+    ; the vanilla follow can produce ($0811-$30 .. $0813-$78 vertical / $0813-$B0 horizontal).
+    SEP #$20 : LDA $007B : REP #$20 : BNE .gh
+    LDA $0817 : SEC : SBC $0067 : BMI .gup : CMP #$0008 : BCC .gup
+    CMP #$00A9 : BCS + : BRL .gdone
++   LDA $0813 : SEC : SBC #$0078 : SEC : SBC.l !P2T0 : CMP $0067 : BPL + : BRL .gdone
++   LDA $0067 : CLC : ADC.l !P2T0 : STA $0067
+    LDX #$0003 : BRL .vset
+.gup:
+    LDA $0811 : SEC : SBC #$0030 : CLC : ADC.l !P2T0 : CMP $0067 : BEQ + : BMI + : BRL .gdone
++   LDA $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .gdone
++   STA $0067
+    LDX #$0001 : BRL .vset
+.gh:
+    LDA $0815 : SEC : SBC $0069 : BMI .glf : CMP #$0008 : BCC .glf
+    CMP #$00D9 : BCC .gdone
+    LDA $0813 : SEC : SBC #$00B0 : SEC : SBC.l !P2T0 : CMP $0069 : BMI .gdone
+    LDA $0069 : CLC : ADC.l !P2T0 : STA $0069
+    LDX #$0002 : BRL .hset
+.glf:
+    LDA $0811 : SEC : SBC #$0030 : CLC : ADC.l !P2T0 : CMP $0069 : BEQ + : BPL .gdone
++   LDA $0069 : SEC : SBC.l !P2T0 : BMI .gdone : STA $0069
+    LDX #$0004 : BRL .hset
+.gdone:
+    LDA.l !DOWN : BEQ + : BRL .x                  ; a downed P2 doesn't drag the camera
++   SEP #$20 : LDA $007B : REP #$20 : BEQ + : BRL .h
 +   ; ---- vertical
-    LDA.l !P2Y : CMP $0811 : BPL + : BRL .x
-+   CMP $0813 : BMI + : BRL .x
-+   SEC : SBC $0067 : BMI .up : CMP #$0030 : BCC .up
+    ; coop-sep: was "P2 inside the scroll band $0811..$0813"; now the camera itself must stay in the range the vanilla
+    ; follow can produce ($0811-$30 .. $0813-$78 / $0813-$B0), so a P2 past the band (e.g. at an exit row at the map
+    ; end) can still pull a camera that P1 left short of its end value.
+    LDA.l !P2Y : SEC : SBC $0067 : BMI .up : CMP #$0030 : BCC .up
     CMP #$0078 : BCS + : BRL .x
-+   LDA $0817 : SEC : SBC $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x   ; P1 stays in the vanilla deadzone
-+   CMP #$0030 : BCS + : BRL .x                                         ; (else C0:3320 pushes back: tug of war)
++   LDX #$0001 : JSR p2_camlim                                          ; A = P1's low limit ($30, or $08 if P2 walks down)
+    STA.l !P2T1
+    LDA $0817 : SEC : SBC $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x   ; P1 stays in the vanilla deadzone, or (coop-sep)
++   CMP.l !P2T1 : BCS + : BRL .x                                        ; on screen while P2 walks on (see coop_cam*)
++   LDA $0813 : SEC : SBC #$0078 : SEC : SBC.l !P2T0 : CMP $0067 : BPL + : BRL .x
 +   LDA $0067 : CLC : ADC.l !P2T0 : STA $0067
     LDX #$0003 : BRA .vset
 .up:
-    LDA $0817 : SEC : SBC $0067 : CLC : ADC.l !P2T0 : CMP #$0078 : BCC + : BRL .x   ; P1 stays in the deadzone
+    LDX #$00FF : JSR p2_camlim : CLC : ADC #$0078 : STA.l !P2T1                     ; $78, or $A9 if P2 walks up
+    LDA $0817 : SEC : SBC $0067 : CLC : ADC.l !P2T0 : CMP.l !P2T1 : BCC + : BRL .x   ; P1 stays in the deadzone / on screen
++   LDA $0811 : SEC : SBC #$0030 : CLC : ADC.l !P2T0 : CMP $0067 : BEQ + : BMI + : BRL .x
 +   LDA $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x
 +   STA $0067
     LDX #$0001
@@ -1036,16 +1079,18 @@ p2_cam:                ; A16 X16, D=$1400, DB=$7E
     SEP #$20 : STA $0807
     BRL .cp
 .h: ; ---- horizontal
-    LDA.l !P2X : CMP $0811 : BPL + : BRL .x
-+   CMP $0813 : BMI + : BRL .x
-+   SEC : SBC $0069 : BMI .lf : CMP #$0030 : BCC .lf
+    LDA.l !P2X : SEC : SBC $0069 : BMI .lf : CMP #$0030 : BCC .lf
     CMP #$00B0 : BCS + : BRL .x
-+   LDA $0815 : SEC : SBC $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x
-+   CMP #$0030 : BCS + : BRL .x
++   LDX #$0101 : JSR p2_camlim : STA.l !P2T1
+    LDA $0815 : SEC : SBC $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x
++   CMP.l !P2T1 : BCS + : BRL .x
++   LDA $0813 : SEC : SBC #$00B0 : SEC : SBC.l !P2T0 : CMP $0069 : BPL + : BRL .x
 +   LDA $0069 : CLC : ADC.l !P2T0 : STA $0069
     LDX #$0002 : BRA .hset
 .lf:
-    LDA $0815 : SEC : SBC $0069 : CLC : ADC.l !P2T0 : CMP #$00B0 : BCC + : BRL .x
+    LDX #$01FF : JSR p2_camlim : CLC : ADC #$00B0 : STA.l !P2T1                     ; $B0, or $D9 if P2 walks left
+    LDA $0815 : SEC : SBC $0069 : CLC : ADC.l !P2T0 : CMP.l !P2T1 : BCC + : BRL .x
++   LDA $0811 : SEC : SBC #$0030 : CLC : ADC.l !P2T0 : CMP $0069 : BEQ + : BMI + : BRL .x
 +   LDA $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x
 +   STA $0069
     LDX #$0004
@@ -1080,6 +1125,26 @@ p2_cam:                ; A16 X16, D=$1400, DB=$7E
     LDA $0806 : AND #$00FF : STA $143E
 .x: REP #$30
     RTS
+; coop-sep: limit for P1 when P2 scrolls. X low byte = the pad-2 direction component that walks toward the edge
+; (1 / $FF), X high byte = axis (0 = y: p2_dytab, 1 = x: p2_dxtab). Low-side scrolls (down/right) get A = $30 (vanilla
+; deadzone) or $08 (P2 walks that way); high-side scrolls (up/left) get A = 0 or $31 / $29, added to $78 / $B0 by the
+; caller ($A9 / $D9): P1 then only has to stay on screen with an 8 px margin. coop_cam* keeps C0:3320 from scrolling back.
+p2_camlim:             ; A16 X16
+    TXA : STA !T+$0C
+    LDA.l $00421A : XBA : AND #$000F : TAX
+    LDA !T+$0C : AND #$FF00 : BNE +
+    LDA.l p2_dytab,x : BRA ++
++   LDA.l p2_dxtab,x
+++  EOR !T+$0C : AND #$00FF : BNE .no         ; not walking toward that edge
+    LDA !T+$0C : AND #$00FF : CMP #$0001 : BNE +
+    LDA #$0008 : RTS
++   LDA !T+$0C : AND #$FF00 : BNE +
+    LDA #$0031 : RTS                          ; $78 + $31 = $A9
++   LDA #$0029 : RTS                          ; $B0 + $29 = $D9
+.no:
+    LDA !T+$0C : AND #$00FF : CMP #$0001 : BNE +
+    LDA #$0030 : RTS
++   LDA #$0000 : RTS
 ; Co-op enemy HP x1.5 (cap $FE; $00/$FF untouched): each new occupant of an enemy slot is scaled once, at the
 ; frame end after its spawn (C1:0487 loads HP from the spawn record). Flag-on path only. Bosses ($0900/$0B00) not yet.
 p2_hpscale:            ; A16 X16, DB=$7E. Per enemy slot, once: HP < 170 -> x1.5 (mark 1); HP 170..254 (x1.5 would pass the
@@ -1380,9 +1445,9 @@ assert pc() <= $FED000
 ; =============================================================================================
 !TX    = $1700        ; target x/y for the enemy AI. $16C4-$17FF: zero and never written in 62 states x 1500 f
 !TY    = $1702        ; of random play on v1.2.2. Rewritten before every use, so nothing has to survive here.
-!SVX   = $7FF1A8      ; scratch for the distance
-!SVY   = $7FF1AA
-!TGT   = $7FF1AC      ; 7 bytes: slot n's target this tick (0 = P1, 1 = P2), for QA
+!SVX   = $7FF1C0      ; scratch for the distance
+!SVY   = $7FF1C2
+!TGT   = $7FF1C4      ; 7 bytes: slot n's target this tick (0 = P1, 1 = P2), for QA
 
 macro tx(addr)         ; operand of an "op $0815" at addr
 org <addr>+1
@@ -1475,7 +1540,7 @@ assert pc() <= $FED000
 ; No cost outside the two boss loops. $143E/$1440 are not modified.
 !BX    = $1704
 !BY    = $1706
-!BTGT  = $7FF1B3      ; boss target this tick (0 = P1, 1 = P2), for QA
+!BTGT  = $7FF1CB      ; boss target this tick (0 = P1, 1 = P2), for QA
 macro bx(addr)
 org <addr>+1
     dw !BX
@@ -1535,3 +1600,348 @@ sep_btgt:              ; everything kept
     PLP
     RTS
 assert pc() <= $FED000
+
+; coop-sep: P2 triggers room exits (mid-frame hooks: this track is NOT cycle-identical to v1.2.2 with co-op off).
+; The hero tick (C0:3187 -> chain C0:FF26) runs the event probe C0:365A on ($0821,$0823) = P1 (x+8, y+32):
+; it walks the room's event list (C3:[room*2]) and dispatches through four JMP (table,x):
+;   row/column events  C0:3994 (table 3997, vertical maps) / C0:3DD0 (3DD3, horizontal): 0 = exit (468B -> 450E),
+;                      1 = object trigger (3E4F -> C1:47DB), 2 = field script (0D70)
+;   tile events        C0:39AA (39AD) / C0:3DE6 (3DE9): 0 = exit at a tile (4594/44DA), 1 = exit in a rect (4477),
+;                      2 = 2B45/27B6, 3/7 = none, 4 = object trigger (3E1B), 5 = slow ground (3E10), 6 = script at a tile (0D3F -> 0D70)
+; The exit itself (C0:450E) loads the room, puts P1 at the entry point, resets the stack and jumps to the main loop.
+; P2: before P1's probe, the same probe is run with P2's position in $0815/$0817 (then restored) and !XPRB = $A55A;
+; the four dispatch sites go through coop_disp*, which in that mode only lets exit types through (row types 0/2,
+; tile types 0/1/6; 2 and 6 are script triggers, filtered to exit scripts by coop_scr). So P2 fires exits and
+; nothing else (no object triggers, dialogue-only scripts, slow ground, tile type 2).
+; If an exit fires the probe never returns: !XPRB is still set at the next tick -> P2 respawns next to P1.
+; Conditions: co-op on, P2 spawned, up, hero visible, pad-2 d-pad held, and armed: P2 has been >= 16 px away from its
+; spawn point (P2 spawns at P1+16 right after a room change, possibly on the way back; holding the d-pad through
+; the fade must not bounce the party back).
+; =============================================================================================
+org $C0FF29            ; chain (options.asm): JSR $365A
+    JSR coop_ev
+org $C0FF48            ; free zeros in C0 ($FF48-$FF55)
+coop_ev:
+    JSL coop_pre       ; sets up P2's probe; if there is none it does not come back (-> C0:365A, P1's probe)
+coop_ev2:
+    JSR $365A          ; P2's probe (exits only), at the 1P game's stack depth + 2
+    JSL coop_post      ; never comes back: -> coop_ev2 (2nd step), C0:365A (P1's probe) or C0:FF32 (RTS)
+assert pc() <= $C0FF56
+
+org $C03DCB            ; AND #$00FF : ASL : TAX : JMP ($3DD3,x)
+    JML coop_disp_hr : NOP #4
+org $C03DE1            ; AND #$00FF : ASL : TAX : JMP ($3DE9,x)
+    JML coop_disp_ht : NOP #4
+org $C0398F            ; AND #$00FF : ASL : TAX : JMP ($3997,x)
+    JML coop_disp_vr : NOP #4
+org $C039A5            ; AND #$00FF : ASL : TAX : JMP ($39AD,x)
+    JML coop_disp_vt : NOP #4
+
+macro disp(tbl, allow)  ; A16 X16, A = event type (high byte junk), PHP of the caller on the stack
+    AND #$00FF : ASL : TAX
+    LDA.l !XPRB : CMP #$A55A : BNE +
+    LDA.l <allow>,x : BNE +
+    SEP #$20
+    JML $C04508        ; LDA #$00 : PLP : RTS  ("no match")
++   SEP #$20 : LDA #$C0 : PHA : REP #$20
+    LDA.l <tbl>,x : DEC : PHA
+    RTL                ; -> C0:handler, M=0 as at the original JMP
+endmacro
+
+org $C00D70            ; script trigger (row type 2, tile type 6): SEP #$20 : LDA $00A8 (: BNE $0D87)
+    JML coop_scr
+    NOP
+
+org $FED000
+coop_disp_hr: %disp($C03DD3, coop_allow_r)
+coop_disp_ht: %disp($C03DE9, coop_allow_t)
+coop_disp_vr: %disp($C03997, coop_allow_r)
+coop_disp_vt: %disp($C039AD, coop_allow_t)
+coop_allow_r: dw 1,0,1,0                 ; row events P2 may fire: exit, script (exit scripts only, see coop_scr)
+coop_allow_t: dw 1,1,0,0,0,0,1,0         ; tile events: exit at tile, exit in rect, script
+    dw 0,0,0,0,0,0,0,0
+
+; C0:0D70 starts the field script [$9F],y (id; table $7FCE00, bank E1/E2/E3 by $0405) unless $A8 (a script row was
+; matched last tick) or it is the current one ($0865). Scripts are generic: room changes (op $10 room,?,x8,y8,?,?),
+; dialogue (op $01), flag branches (op $09 flag,script), door tile animation (op $24 ... $FF)... In P2's probe only
+; an EXIT script may start: after any number of leading op-$09 branches / op-$24 door animations / op $18 / op-$06
+; gotos (followed, 2 hops) the next op is $10 (room, $0064, x/8, y/8, facing)
+; (forest maze exits: B4 = 09 1B C7 09 1A B8 10 71 00 0E 06 05; house door BE = 24 .. FF 09 1B EF 09 1A C2 18 06 C1,
+; C1 = 10 0C 00 0E 14 01 + the cutscene inside the house). (A branch taken to a dialogue script still shows it, as it
+; would for P1.) P1's own position is put back first, so the script never sees P1 at P2's spot; $A8 is ignored
+; (it is P1's edge state): the $0865 compare is what stops a refire.
+coop_scr:              ; M=0 from the dispatch (or M=1 via tile type 6); Y -> script id
+    REP #$20
+    LDA.l !XPRB : CMP #$A55A : BEQ .p2
+    SEP #$20
+    LDA $00A8
+    JML $C00D75        ; BNE $0D87 ...
+.p2:
+    PHY : PHX
+    LDA $28 : PHA : LDA $2A : PHA
+    LDA [$9F],y : AND #$00FF : ASL : TAX
+    LDA.l $7FCE00,x : STA $28
+    SEP #$20
+    LDA $0405 : BEQ .e1 : CMP #$02 : BEQ .e2
+    LDA #$E3 : BRA .b
+.e1: LDA #$E1 : BRA .b
+.e2: LDA #$E2
+.b: STA $2A
+    LDA #$00 : STA.l !T+$0C
+    LDY #$0001         ; past the id byte
+.lp:
+    LDA [$28],y : CMP #$10 : BEQ .yes
+    CMP #$09 : BEQ .s3
+    CMP #$18 : BNE + : INY : BRA .lp     ; op $18: STZ $0865
++   CMP #$06 : BEQ .s6
+    CMP #$24 : BNE .no
+-   INY : CPY #$0040 : BCS .no    ; op $24 (door tiles): data up to $FF
+    LDA [$28],y : CMP #$FF : BNE -
+    INY : BRA .lp
+.s3:
+    INY : INY : INY : CPY #$0040 : BCC .lp
+    BRA .no
+.s6:                   ; op $06 id: continue in script id (at most 2 hops)
+    LDA.l !T+$0C : INC : STA.l !T+$0C : CMP #$03 : BCS .no
+    INY : LDA [$28],y
+    REP #$20 : AND #$00FF : ASL : TAX : LDA.l $7FCE00,x : STA $28 : SEP #$20
+    LDY #$0001 : BRA .lp
+.no:
+    CLC : BRA +
+.yes:
+    SEC
++   REP #$20
+    PLA : STA $2A : PLA : STA $28
+    PLX : PLY
+    BCS .fire
+    SEP #$20
+    JML $C00D87        ; as "already matched": LDA #$01 : STA $A7 : LDA #$FF : PLP : RTS
+.fire:
+    SEP #$20
+    LDA [$9F],y : CMP $0865 : BNE +
+    JML $C00D87        ; the current script: nothing to do
++   REP #$20
+    LDA.l !XP1X : STA $0815 : LDA.l !XP1Y : STA $0817
+    LDA.l !XSV+4 : STA $0819 : LDA.l !XSV+6 : STA $081B
+    LDA #$0001 : STA.l !XFIR
+    LDA #$0000 : STA.l !P2SIG     ; P2 respawns next to P1 (also when the script goes on into a cutscene)
+    SEP #$20
+    LDA [$9F],y
+    JML $C00D7E        ; STA $0406 : STA $0865 : JSR $0D90 (run it) ...
+
+; STACK: the room-change code is stack-depth sensitive. A first version called C0:365A from bank FE with the saved
+; values on the stack (36-38 bytes deeper than the 1P game ever runs a script exit): it worked, and 2 bytes more
+; (a PHA around the call) crashed the game at the end of the fade-in (soak v122_exit_s11_05 seed 1000). So P2's
+; probe is a plain JSR from C0 (coop_ev2), everything saved lives in RAM (!XSV), and coop_pre / coop_post leave by
+; dropping their own JSL return address. A, X, Y are free here (each routine of the chain loads its own); P is kept.
+; Co-op off: coop_pre reads !XPRB and the flag, then leaves: no RAM is written.
+macro leave(target)    ; P on the stack, then our JSL return: drop the return, restore P, go to <target> in C0
+    SEP #$20           ; (P waits in Y: no RAM write on the co-op-off path; C0:365A / 38EF overwrite Y anyway)
+    REP #$10
+    PLA : TAY
+    PLA : PLA : PLA
+    TYA : PHA
+    PLP
+    JML <target>
+endmacro
+
+coop_pre:              ; from the hero tick (coop_ev), before P1's event probe. D=0
+    PHP
+    REP #$30
+    LDA.l !XPRB : CMP #$A55A : BNE +
+    LDA #$0000 : STA.l !XPRB      ; P2's probe did not return: it took a hard exit (C0:450E). Respawn P2 next to P1.
+    STA.l !P2SIG
+    BRL .no
++   SEP #$20
+    LDA.l !CO_FLAG+1 : CMP #$02 : BEQ + : BRL .no
++   REP #$20
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ + : BRL .no
++   LDA.l !CO_SIG : CMP #$5AA5 : BEQ + : BRL .no
++   LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .no
++   LDA.l !DOWN : BEQ + : BRL .no
++   LDA.l !P2HID : BEQ + : BRL .no
++   LDA.l !XARM : BNE .armed
+    LDA.l !P2X : SEC : SBC.l !XSX : BPL + : EOR #$FFFF : INC
++   CMP #$0010 : BCS .arm
+    LDA.l !P2Y : SEC : SBC.l !XSY : BPL + : EOR #$FFFF : INC
++   CMP #$0010 : BCS .arm
+    BRL .no
+.arm:
+    LDA #$0001 : STA.l !XARM
+.armed:
+    LDA.l $00421A : AND #$0F00 : BNE + : BRL .no    ; pad 2 d-pad held: P2 walks into it
++   LDA $0815 : STA.l !XSV+0 : STA.l !XP1X
+    LDA $0817 : STA.l !XSV+2 : STA.l !XP1Y
+    LDA $0819 : STA.l !XSV+4 : LDA $081B : STA.l !XSV+6
+    LDA $0821 : STA.l !XSV+8 : LDA $0823 : STA.l !XSV+10
+    LDA $00A7 : STA.l !XSV+12     ; $A7/$A8: script-row edge state of P1's probe
+    LDA $0829 : STA.l !XSV+14
+    LDA #$0000 : STA.l !XFIR : STA.l !XST2
+    ; probe P2's candidate position (pos + step in the held direction), as P1's probe runs after its move and before
+    ; the wall check (exit tiles are usually inside the wall line). An 8 px stepper (Ryo) probes the half step first:
+    ; P2 spawns on P1's 4 px grid, so its 8 px grid can straddle a one-tile trigger or the map-edge clamp.
+    LDA.l !SPD : BEQ + : CMP #$0009 : BCC ++
++   LDA #$0004
+++  CMP #$0005 : BCC +
+    STA.l !XST2
+    LDA #$0004
++   STA.l !XSTP
+    JSR coop_cand
+    PLP
+    RTL                ; -> coop_ev2
+.no:
+    %leave($C0365A)    ; P1's probe
+
+coop_post:             ; P2's probe came back
+    PHP
+    REP #$30
+    LDA #$0000 : STA.l !XPRB
+    LDA.l !XSV+14 : STA $0829
+    LDA.l !XSV+12 : STA $00A7
+    LDA.l !XFIR : BNE .fired
+    LDA.l !XST2 : BEQ .done
+    STA.l !XSTP
+    LDA #$0000 : STA.l !XST2
+    JSR coop_cand
+    %leave(coop_ev2)   ; second probe, full step
+.done:
+    LDA.l !XSV+0 : STA $0815 : LDA.l !XSV+2 : STA $0817
+    LDA.l !XSV+4 : STA $0819 : LDA.l !XSV+6 : STA $081B
+    LDA.l !XSV+8 : STA $0821 : LDA.l !XSV+10 : STA $0823
+    %leave($C0365A)    ; P1's probe, as if nothing had happened
+.fired:                ; an exit script ran and returned (op $10 moved P1): keep its position; P1's probe (old room)
+    LDA $0815 : CLC : ADC #$0008 : STA $0821    ; is skipped this tick; probe point as C0:3307
+    LDA $0817 : CLC : ADC #$0020 : STA $0823
+    %leave($C0FF32)    ; RTS (end of chain): back to chain's JSR $3E5B / JSR $3320
+
+coop_cand:             ; A16 X16, !XSTP = step: $0815/$0817 = P2 + step in the pad-2 direction (clamps as C0:3489-34BC),
+                       ; probe point $0821/$0823 as C0:3307, !XPRB on
+    LDA.l $00421A : XBA : AND #$000F : TAX
+    LDA.l !P2X : STA $0815
+    LDA.l p2_dxtab,x : AND #$00FF : BEQ .nx
+    CMP #$0080 : BCC +
+    LDA $0815 : SEC : SBC.l !XSTP : BMI .nx : BRA ++
++   LDA $0815 : CLC : ADC.l !XSTP : CMP $080D : BPL .nx
+++  STA $0815
+.nx:
+    LDA.l !P2Y : STA $0817
+    LDA.l p2_dytab,x : AND #$00FF : BEQ .ny
+    CMP #$0080 : BCC +
+    LDA $0817 : SEC : SBC.l !XSTP : BMI .ny : BRA ++
++   LDA $0817 : CLC : ADC.l !XSTP : CMP $080F : BPL .ny
+++  STA $0817
+.ny:
+    LDA $0815 : CLC : ADC #$0008 : STA $0821
+    LDA $0817 : CLC : ADC #$0020 : STA $0823
+    LDA #$A55A : STA.l !XPRB
+    RTS
+assert pc() <= $FED600
+
+; =============================================================================================
+; coop-sep: P2 may scroll the camera until P1 is 8 px from the screen edge (p2_cam / p2_camlim), i.e. beyond P1's
+; deadzone. P1's camera follow C0:3320 (3385 vertical: screen y < $30 up / >= $78 down; 33DB horizontal: x < $30
+; left / >= $B0 right) scrolls every tick P1 is outside the deadzone, walking or not, which would pull the camera
+; straight back. With co-op on and P2 spawned and up, the four scroll branches are taken only when P1 walks toward
+; that edge this tick ($124B: 1 up, 2 up-right, 3 right ... 8 up-left) or P1 is within 8 px of the screen edge.
+; Co-op off / P2 not there: the original code.
+;   C0:3390 (down), C0:33B3 (up), C0:33E6 (right), C0:3409 (left): LDA $124B : STA $0836 -> JML : NOP : NOP
+; =============================================================================================
+org $C03390
+    JML coop_cam_d : NOP #2
+org $C033B3
+    JML coop_cam_u : NOP #2
+org $C033E6
+    JML coop_cam_r : NOP #2
+org $C03409
+    JML coop_cam_l : NOP #2
+
+macro camgate(mask, edge, cmp, go, skip)   ; A8 = P1's screen coordinate (kept for the skip path)
+    PHA
+    JSR coop_cam_on : BNE ?van
+    LDA 1,s : CMP.b #<edge> : <cmp> ?van     ; at the screen margin: scroll as vanilla
+    PHX
+    REP #$20 : LDA $124B : AND #$000F : TAX : SEP #$20
+    LDA.l <mask>,x
+    PLX
+    CMP #$00 : BNE ?van
+    PLA
+    JML <skip>
+?van:
+    PLA
+    LDA $124B : STA $0836
+    JML <go>
+endmacro
+
+; P1 outside the map's scroll band ($0811 <= pos < $0813 on the scroll axis; C0:3343 / C0:3370): vanilla never scrolls
+; there because the camera is already at its end ($0811-$30 at the low end, $0813-$78 / $0813-$B0 at the high end).
+; After a P2 push it may not be: then P1 walking toward that map end (or within 8 px of the screen edge) scrolls the
+; camera with the game's own scroll code (same tick, same speed as P1) until it is back at the end value.
+org $C03343            ; SEC : SBC $0067 (: SEP #$20 : STA $0807)
+    JML coop_cam_obv
+org $C03370            ; SEC : SBC $0069 (: SEP #$20 : STA $0806)
+    JML coop_cam_obh
+
+macro camscroll(body)  ; A8. run a C0:3385/33DB scroll branch (it ends PLP : RTS)
+    PHK : PER ?r-1 : PEA !C0RTL
+    PHP
+    LDA $124B : STA $0836
+    JML <body>
+?r:
+endmacro
+
+macro camob(pos, cam, hi, hiedge, mlo, mhi, blo, bhi, cont, van)   ; A16 = P1 pos
+    SEC : SBC <cam>
+    PHA                              ; screen pos (16-bit)
+    SEP #$20
+    JSR coop_cam_on : BEQ + : BRL ?van
++   REP #$20
+    LDA $0825 : AND #$00FF : STA.l !T+$0E
+    LDA <pos> : CMP $0811 : BPL ?high
+    LDA <cam> : SEC : SBC.l !T+$0E : BPL + : BRL ?van16              ; low end: camera after a step >= $0811-$30 ?
++   STA.l !T+$0E
+    LDA $0811 : SEC : SBC #$0030 : CMP.l !T+$0E : BEQ + : BMI + : BRL ?van16
++   LDA 1,s : BMI ?lo : CMP #$0008 : BCC ?lo
+    LDA $124B : AND #$000F : TAX : LDA.l <mlo>,x : AND #$00FF : BNE ?lo : BRL ?van16
+?lo:
+    PLA : SEP #$20
+    %camscroll(<blo>)
+    JML <cont>
+?high:
+    LDA <cam> : CLC : ADC.l !T+$0E : STA.l !T+$0E                    ; high end: camera after a step <= $0813-hi ?
+    LDA $0813 : SEC : SBC.w #<hi> : CMP.l !T+$0E : BPL + : BRL ?van16
++   LDA 1,s : CMP.w #<hiedge> : BCS ?hi2
+    LDA $124B : AND #$000F : TAX : LDA.l <mhi>,x : AND #$00FF : BNE ?hi2 : BRL ?van16
+?hi2:
+    PLA : SEP #$20
+    %camscroll(<bhi>)
+    JML <cont>
+?van16:
+    REP #$20
+?van:
+    REP #$20
+    PLA
+    JML <van>
+endmacro
+
+org $FED800
+coop_cam_obv: %camob($0817, $0067, $0078, $00A9, coop_cm_u, coop_cm_d, $C033B9, $C03396, $C0334C, $C03347)
+coop_cam_obh: %camob($0815, $0069, $00B0, $00D9, coop_cm_l, coop_cm_r, $C0340F, $C033EC, $C03379, $C03374)
+coop_cam_d: %camgate(coop_cm_d, $A9, BCS, $C03396, $C033D4)
+coop_cam_u: %camgate(coop_cm_u, $08, BCC, $C033B9, $C033D4)
+coop_cam_r: %camgate(coop_cm_r, $D9, BCS, $C033EC, $C0342A)
+coop_cam_l: %camgate(coop_cm_l, $08, BCC, $C0340F, $C0342A)
+coop_cam_on:           ; A8. Z=1: co-op on, P2 spawned and up
+    LDA.l !CO_FLAG+1 : CMP #$02 : BNE .r
+    REP #$20
+    LDA.l !CO_FLAG : CMP #$02C0 : BNE .r16
+    LDA.l !P2SIG : CMP #$A55A : BNE .r16
+    LDA.l !DOWN
+.r16:
+    SEP #$20               ; (SEP keeps Z)
+.r: RTS
+;            -  U  UR R  DR D  DL L  UL
+coop_cm_u: db 0, 1, 1, 0, 0, 0, 0, 0, 1, 0,0,0,0,0,0,0
+coop_cm_d: db 0, 0, 0, 0, 1, 1, 1, 0, 0, 0,0,0,0,0,0,0
+coop_cm_r: db 0, 0, 1, 1, 1, 0, 0, 0, 0, 0,0,0,0,0,0,0
+coop_cm_l: db 0, 0, 0, 0, 0, 0, 1, 1, 1, 0,0,0,0,0,0,0
+assert pc() <= $FEE800
