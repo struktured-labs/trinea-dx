@@ -266,6 +266,8 @@ coop_lbl:
 !REVR   = $0018       ; P1 within 24 px (both axes) of downed P2 revives it
 !P1LX   = $7F8080     ; P1 x/y at the previous co-op tick (room-change detection)
 !P1LY   = $7F8082
+!HLAST  = $7F8088     ; 7 bytes: refund-mode slots, HP at the last tick
+!HACC   = $7F8090     ; 7 bytes: refund-mode slots, HP lost not yet refunded (mod 3)
 !HPMK   = $7F8078     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
@@ -1015,26 +1017,56 @@ p2_cam:                ; A16 X16, D=$1400, DB=$7E
     RTS
 ; Co-op enemy HP x1.5 (cap $FE; $00/$FF untouched): each new occupant of an enemy slot is scaled once, at the
 ; frame end after its spawn (C1:0487 loads HP from the spawn record). Flag-on path only. Bosses ($0900/$0B00) not yet.
-p2_hpscale:            ; A16 X16, DB=$7E
-    LDX #$1808
+p2_hpscale:            ; A16 X16, DB=$7E. Per enemy slot, once: HP < 170 -> x1.5 (mark 1); HP 170..254 (x1.5 would pass the
+                       ; 1-byte cap, e.g. bosses at 254) -> refund mode (mark 2): every tick a third of the HP lost since
+                       ; the last tick is given back (damage x2/3 == HP x1.5; the blow that reaches 0 still kills).
     LDY #$0000
-.e: SEP #$20
-    LDA $0045,x : BNE +
-    TYX : LDA #$00 : STA.l !HPMK,x : BRA .nx0       ; empty slot: forget
-+   TYX : LDA.l !HPMK,x : BNE .nx0                   ; already scaled
-    REP #$20 : TYA : ASL : TAX : LDA.l p2_slot,x : TAX : SEP #$20
-    LDA $001F,x : BEQ .nx : CMP #$FF : BEQ .nx    ; HP not set yet: look again next tick
-    PHX : TYX : LDA #$01 : STA.l !HPMK,x : PLX
-    LDA $001F,x
-    LSR : CLC : ADC $001F,x : BCC + : LDA #$FE
-+   STA $001F,x
+.e: REP #$20
+    TYA : ASL : TAX : LDA.l p2_slot,x : STA.l !T
+    TAX : SEP #$20
+    LDA $0045,x : BNE .act
+    TYX : LDA #$00 : STA.l !HPMK,x : BRL .nx       ; empty slot: forget
+.act:
+    LDA $001F,x : STA.l !T+2
+    TYX
+    LDA.l !HPMK,x : BEQ .new
+    CMP #$02 : BEQ .ref
+    BRL .nx
+.new:
+    LDA.l !T+2 : BEQ .nx : CMP #$FF : BEQ .nx      ; HP not set yet / invulnerable
+    CMP #$AA : BCS .big
+    LDA #$01 : STA.l !HPMK,x
+    LDA.l !T+2 : LSR : CLC : ADC.l !T+2
+    BRA .put
+.big:
+    LDA #$02 : STA.l !HPMK,x
+    LDA #$00 : STA.l !HACC,x
+    LDA.l !T+2 : STA.l !HLAST,x
     BRA .nx
-.nx0:
-    REP #$20 : TYA : ASL : TAX : LDA.l p2_slot,x : TAX
+.ref:
+    LDA.l !T+2 : BEQ .nx
+    CMP.l !HLAST,x : BCS .sl                       ; no loss (or healed): just track
+    EOR #$FF : SEC : ADC.l !HLAST,x                ; A = last - hp
+    CLC : ADC.l !HACC,x : BCC .lp : LDA #$FF
+.lp:
+    CMP #$03 : BCC .acc
+    SBC #$03 : PHA
+    LDA.l !T+2 : INC : STA.l !T+2
+    PLA : BRA .lp
+.acc:
+    STA.l !HACC,x
+    LDA.l !T+2
+.put:
+    PHA
+    REP #$20 : LDA.l !T : TAX : SEP #$20
+    PLA : STA $001F,x
+    TYX
+.sl:
+    STA.l !HLAST,x
 .nx:
     REP #$20
-    TXA : CLC : ADC #$0049 : TAX
-    INY : CPY #$0007 : BCC .e
+    INY : CPY #$0007 : BCS .end : BRL .e
+.end:
     RTS
 p2_slot: dw $1808,$1851,$189A,$18E3,$192C,$1975,$19BE
 p2_camfac: db 0,1,3,5,7     ; scroll dir 1 up,2 right,3 down,4 left -> facing
