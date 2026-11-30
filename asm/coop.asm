@@ -232,43 +232,45 @@ coop_lbl:
 ;   $188/$18A/$18C/$18E/$16C/$16E (proven unreferenced in 21 states x 6000 random-input frames).
 ; State: 7F:8010-802F (never written by the game in any tested state; wiped by stage loads -> respawn).
 ; =============================================================================================
-!P2X   = $7F8010
-!P2Y   = $7F8012
-!P2FAC = $7F8014
-!P2ANM = $7F8016
-!P2IDX = $7F8018
-!P2TMR = $7F801A
-!P2DX  = $7F801C
-!P2DY  = $7F801E
-!P2SIG = $7F8020      ; $A55A = spawned
-!P2PAL = $7F8022      ; OBJ palette in use (4..7)
-!P2SRC = $7F8024      ; 24-bit frame source
-!P2DRT = $7F8028      ; frame DMA pending
-!P2T0  = $7F802A      ; scratch
-!P2T1  = $7F802C
-!P2T2  = $7F802E
-!S     = $7F8040      ; scratch $7F8040-$7F805F
-!T     = $7F8060      ; scratch $7F8060-$7F806F
-!SPD   = $7F8030
+; P2 vars live at $7FF100-$7FF19F: never non-zero in 50 old+fresh states x 240 f of play on v1.2.2. (Up to 9bb8f41 they were at
+; $7F8010-$7F809F, inside a tilemap buffer the game builds at $7F8000: 9bb8f41's HLAST/HACC at $7F8088+ overwrote its entries.)
+!P2X   = $7FF110
+!P2Y   = $7FF112
+!P2FAC = $7FF114
+!P2ANM = $7FF116
+!P2IDX = $7FF118
+!P2TMR = $7FF11A
+!P2DX  = $7FF11C
+!P2DY  = $7FF11E
+!P2SIG = $7FF120      ; $A55A = spawned
+!P2PAL = $7FF122      ; OBJ palette in use (4..7)
+!P2SRC = $7FF124      ; 24-bit frame source
+!P2DRT = $7FF128      ; frame DMA pending
+!P2T0  = $7FF12A      ; scratch
+!P2T1  = $7FF12C
+!P2T2  = $7FF12E
+!S     = $7FF140      ; scratch $7FF140-$7FF15F
+!T     = $7FF160      ; scratch $7FF160-$7FF16F
+!SPD   = $7FF130
 !PADOFF = "NOP : NOP"   ; 24 mc (= 68 - 44: the off path only has to stay == v1.2.2 mod 44, the NMI-wait spin period; shorter = smaller NMI window)
-!P2HID = $7F8032      ; ticks the hero has been hidden
-!INS   = $7F8034      ; OAM insert offset for p2_put ($FFFF = append)
-!ATK   = $7F8036      ; P2 swing frames left
-!PPAD  = $7F8038      ; P2 pad byte last tick (edge detect)
-!INV   = $7F803A      ; P2 invulnerability ticks
-!P2HSEL = $7F803C     ; RAM override of P2's hero (1 Hornisse, 2 Sara, 3 Ryo; 0 = use the ROM param)
-!P2HERO = $7F803E     ; P2's hero in use (resolved at spawn, never equal to P1's $1430)
-!P2FT   = $7F8070     ; P2's frame table (CE: offset, from CE:(h-1)*4)
-!P2AL   = $7F8072     ; P2's anim list (CE:(h-1)*4+2)
-!P2HO   = $7F8074     ; (h-1): index into the per-hero tables
-!DOWN   = $7F8076     ; P2 downed: ticks left until auto-revive (0 = up)
+!P2HID = $7FF132      ; ticks the hero has been hidden
+!INS   = $7FF134      ; OAM insert offset for p2_put ($FFFF = append)
+!ATK   = $7FF136      ; P2 swing frames left
+!PPAD  = $7FF138      ; P2 pad byte last tick (edge detect)
+!INV   = $7FF13A      ; P2 invulnerability ticks
+!P2HSEL = $7FF13C     ; RAM override of P2's hero (1 Hornisse, 2 Sara, 3 Ryo; 0 = use the ROM param)
+!P2HERO = $7FF13E     ; P2's hero in use (resolved at spawn, never equal to P1's $1430)
+!P2FT   = $7FF170     ; P2's frame table (CE: offset, from CE:(h-1)*4)
+!P2AL   = $7FF172     ; P2's anim list (CE:(h-1)*4+2)
+!P2HO   = $7FF174     ; (h-1): index into the per-hero tables
+!DOWN   = $7FF176     ; P2 downed: ticks left until auto-revive (0 = up)
 !DOWNT  = 300         ; ~20 s at the normal 4-frame tick
 !REVR   = $0018       ; P1 within 24 px (both axes) of downed P2 revives it
-!P1LX   = $7F8080     ; P1 x/y at the previous co-op tick (room-change detection)
-!P1LY   = $7F8082
-!HLAST  = $7F8088     ; 7 bytes: refund-mode slots, HP at the last tick
-!HACC   = $7F8090     ; 7 bytes: refund-mode slots, HP lost not yet refunded (mod 3)
-!HPMK   = $7F8078     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
+!P1LX   = $7FF180     ; P1 x/y at the previous co-op tick (room-change detection)
+!P1LY   = $7FF182
+!HLAST  = $7FF188     ; 7 bytes: refund-mode slots, HP at the last tick
+!HACC   = $7FF190     ; 7 bytes: refund-mode slots, HP lost not yet refunded (mod 3)
+!HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
 ; NMI wait: LDA #$32 : JMP $8D77. We take over those 5 bytes, so the credits, ending and every other
@@ -284,7 +286,7 @@ org $C090DF
 
 org $FE8FF0
 coop_p2hero: db $00    ; ROM param FE:8FF0 = P2's hero: 0 auto (the next hero after P1: Hornisse->Sara->Ryo->Hornisse),
-                       ; 1 Hornisse, 2 Sara, 3 Ryo. If it names P1's own hero, auto is used. RAM $7F803C overrides it.
+                       ; 1 Hornisse, 2 Sara, 3 Ryo. If it names P1's own hero, auto is used. RAM $7FF13C overrides it.
 
 org $FE9000
 p2_fw:                 ; A8. Stack: 90CF's caller return
