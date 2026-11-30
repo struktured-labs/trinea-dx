@@ -280,9 +280,9 @@ coop_lbl:
 !XP1X   = $7FF1AE     ; P1's real x/y while $0815/$0817 hold P2's probe position
 !XP1Y   = $7FF1B0
 !XFIR   = $7FF1B2     ; P2's probe started a script (P1's position is then the script's business)
-!XSV  = $7FF1C0        ; 8 words: $0815 $0817 $0819 $081B $0821 $0823 $00A7 $0829
-!XSTP = $7FF1D0        ; step of the probe being run
-!XST2 = $7FF1D2        ; pending second probe step (8 px stepper: 4 first, then 8), 0 = none
+!XSV  = $7FF1E0        ; 8 words: $0815 $0817 $0819 $081B $0821 $0823 $00A7 $0829   ($7FF1B4-$7FF1DF is left free:
+!XSTP = $7FF1F0        ; step of the probe being run                               the merge puts targeting vars there)
+!XST2 = $7FF1F2        ; pending second probe step (8 px stepper: 4 first, then 8), 0 = none
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
@@ -996,19 +996,22 @@ p2_cam:                ; A16 X16, D=$1400, DB=$7E
     LDA.l !DOWN : BEQ + : BRL .x                  ; a downed P2 doesn't drag the camera
 +   SEP #$20 : LDA $007B : REP #$20 : BEQ + : BRL .h
 +   ; ---- vertical
-    LDA.l !P2Y : CMP $0811 : BPL + : BRL .x
-+   CMP $0813 : BMI + : BRL .x
-+   SEC : SBC $0067 : BMI .up : CMP #$0030 : BCC .up
+    ; coop-sep: was "P2 inside the scroll band $0811..$0813"; now the camera itself must stay in the range the vanilla
+    ; follow can produce ($0811-$30 .. $0813-$78 / $0813-$B0), so a P2 past the band (e.g. at an exit row at the map
+    ; end) can still pull a camera that P1 left short of its end value.
+    LDA.l !P2Y : SEC : SBC $0067 : BMI .up : CMP #$0030 : BCC .up
     CMP #$0078 : BCS + : BRL .x
 +   LDX #$0001 : JSR p2_camlim                                          ; A = P1's low limit ($30, or $08 if P2 walks down)
     STA.l !P2T1
     LDA $0817 : SEC : SBC $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x   ; P1 stays in the vanilla deadzone, or (coop-sep)
 +   CMP.l !P2T1 : BCS + : BRL .x                                        ; on screen while P2 walks on (see coop_cam*)
++   LDA $0813 : SEC : SBC #$0078 : SEC : SBC.l !P2T0 : CMP $0067 : BPL + : BRL .x
 +   LDA $0067 : CLC : ADC.l !P2T0 : STA $0067
     LDX #$0003 : BRA .vset
 .up:
     LDX #$00FF : JSR p2_camlim : CLC : ADC #$0078 : STA.l !P2T1                     ; $78, or $A9 if P2 walks up
     LDA $0817 : SEC : SBC $0067 : CLC : ADC.l !P2T0 : CMP.l !P2T1 : BCC + : BRL .x   ; P1 stays in the deadzone / on screen
++   LDA $0811 : SEC : SBC #$0030 : CLC : ADC.l !P2T0 : CMP $0067 : BEQ + : BMI + : BRL .x
 +   LDA $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x
 +   STA $0067
     LDX #$0001
@@ -1017,18 +1020,18 @@ p2_cam:                ; A16 X16, D=$1400, DB=$7E
     SEP #$20 : STA $0807
     BRL .cp
 .h: ; ---- horizontal
-    LDA.l !P2X : CMP $0811 : BPL + : BRL .x
-+   CMP $0813 : BMI + : BRL .x
-+   SEC : SBC $0069 : BMI .lf : CMP #$0030 : BCC .lf
+    LDA.l !P2X : SEC : SBC $0069 : BMI .lf : CMP #$0030 : BCC .lf
     CMP #$00B0 : BCS + : BRL .x
 +   LDX #$0101 : JSR p2_camlim : STA.l !P2T1
     LDA $0815 : SEC : SBC $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x
 +   CMP.l !P2T1 : BCS + : BRL .x
++   LDA $0813 : SEC : SBC #$00B0 : SEC : SBC.l !P2T0 : CMP $0069 : BPL + : BRL .x
 +   LDA $0069 : CLC : ADC.l !P2T0 : STA $0069
     LDX #$0002 : BRA .hset
 .lf:
     LDX #$01FF : JSR p2_camlim : CLC : ADC #$00B0 : STA.l !P2T1                     ; $B0, or $D9 if P2 walks left
     LDA $0815 : SEC : SBC $0069 : CLC : ADC.l !P2T0 : CMP.l !P2T1 : BCC + : BRL .x
++   LDA $0811 : SEC : SBC #$0030 : CLC : ADC.l !P2T0 : CMP $0069 : BEQ + : BMI + : BRL .x
 +   LDA $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x
 +   STA $0069
     LDX #$0004
@@ -1399,8 +1402,6 @@ coop_pre:              ; from the hero tick (coop_ev), before P1's event probe. 
 +   LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .no
 +   LDA.l !DOWN : BEQ + : BRL .no
 +   LDA.l !P2HID : BEQ + : BRL .no
-+   LDA $14DC : AND #$00FF : BNE + : BRL .no    ; P1 must be walking or standing (anim 1-12): a P1 that is mid-attack /
-+   CMP #$000D : BCC + : BRL .no                ; special / hurt can never reach an exit in the 1P game (conservative)
 +   LDA.l !XARM : BNE .armed
     LDA.l !P2X : SEC : SBC.l !XSX : BPL + : EOR #$FFFF : INC
 +   CMP #$0010 : BCS .arm
