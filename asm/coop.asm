@@ -1221,21 +1221,24 @@ org $C14A34
     NOP #2
 
 org $FEC100
-sep_ai:                ; A8 X16 from the loop; A and X are reloaded by C1:0917, P must be kept
-    PHP
-    REP #$30
-    LDA.l !CO_FLAG : CMP #$02C0 : BEQ .on
-.p1:
-    LDA.l $7E0815 : STA.l $7E0000+!TX
-    LDA.l $7E0817 : STA.l $7E0000+!TY
-    PLP
+sep_ai:                ; A8 X16 from the loop; A, X and NZC are dead here (C1:0917 reloads them), only m/x must be kept
+    LDA.l !CO_FLAG+1 : CMP #$02 : BEQ .cand
+    REP #$20           ; off path. Master clocks (fast ROM fetch/internal 6, RAM 8): JML 24 + LDA.l 32 + CMP 12 + BEQ 12 + REP 18
+    LDA $0815 : STA.w !TX   ; + 4 x 34 + SEP 18 + REP #$00 18 + 5 PEA 170 + JML 24 = 464, against 5 JSR = 200 in the original:
+    LDA $0817 : STA.w !TY   ; +264 = 6 x 44, a whole number of NMI-wait spin periods (C0:031E: LDA $0084 / BNE = 44 mc)
+    SEP #$20
+    REP #$00           ; 18 mc of padding
+.chain:
     PEA $0237          ; RTS chain: 0917 -> 0FA4 -> 0269 -> 3D18 -> 598B -> C1:0238
     PEA $598A
     PEA $3D17
     PEA $0268
     PEA $0FA3
     JML $C10917
-.on:
+.cand:
+    PHP
+    REP #$30
+    LDA.l !CO_FLAG : CMP #$02C0 : BNE .p1
     LDA.l !P2SIG : CMP #$A55A : BNE .p1
     LDA.l $7E1801 : AND #$0007 : TAY
     LDA.l !DOWN : BNE .t1
@@ -1250,18 +1253,17 @@ sep_ai:                ; A8 X16 from the loop; A and X are reloaded by C1:0917, 
     CMP.l !SVX : BCC .p2
 .t1:
     TYX : SEP #$20 : LDA #$00 : STA.l !TGT,x : REP #$20
-    BRL .p1
+.p1:
+    LDA.l $7E0815 : STA.l $7E0000+!TX
+    LDA.l $7E0817 : STA.l $7E0000+!TY
+    PLP
+    BRL .chain
 .p2:
     TYX : SEP #$20 : LDA #$01 : STA.l !TGT,x : REP #$20
     LDA.l !P2X : STA.l $7E0000+!TX
     LDA.l !P2Y : STA.l $7E0000+!TY
     PLP
-    PEA $0237
-    PEA $598A
-    PEA $3D17
-    PEA $0268
-    PEA $0FA3
-    JML $C10917
+    BRL .chain
 sep_p1:                ; target = P1; P kept
     PHP
     REP #$20
@@ -1271,11 +1273,13 @@ sep_p1:                ; target = P1; P kept
     RTS
 sep_s1:
     JSR sep_p1
+    NOP                ; off-path delta 340 + 12 = 8 x 44 mc
     PEA $46F9
     PEA $0FA3
     JML $C10917
 sep_s2:
     JSR sep_p1
+    NOP                ; off-path delta 340 + 12 = 8 x 44 mc
     PEA $4A39
     PEA $0FA3
     JML $C10917
@@ -1310,19 +1314,33 @@ org $C07801
 
 org $FEC200
 sep_bossD:
-    JSR sep_btgt
-    JML $D4E770
-sep_bossC:
-    JSR sep_btgt
-    JML $C86087
-sep_btgt:              ; everything kept
     PHP
     REP #$30
     PHA
     LDA.l $7E143E : STA.l $7E0000+!BX
     LDA.l $7E1440 : STA.l $7E0000+!BY
-    LDA.l !CO_FLAG : CMP #$02C0 : BEQ + : BRL .x
-+   LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .x
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ +
+    NOP #5             ; off-path delta 380 + 60 = 10 x 44 mc
+    PLA : PLP
+    JML $D4E770
++   JSR sep_btgt
+    PLA : PLP
+    JML $D4E770
+sep_bossC:
+    PHP
+    REP #$30
+    PHA
+    LDA.l $7E143E : STA.l $7E0000+!BX
+    LDA.l $7E1440 : STA.l $7E0000+!BY
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ +
+    NOP #5             ; off-path delta 380 + 60 = 10 x 44 mc
+    PLA : PLP
+    JML $C86087
++   JSR sep_btgt
+    PLA : PLP
+    JML $C86087
+sep_btgt:              ; A16 X16; co-op flag on, pair = P1 already
+    LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .x
 +
     LDA.l !DOWN : BEQ + : BRL .p1
 +   LDA.l $7E5515 : AND #$00FF : BNE + : BRL .p1
@@ -1346,7 +1364,5 @@ sep_btgt:              ; everything kept
     BRA .x
 .p1:
     SEP #$20 : LDA #$00 : STA.l !BTGT : REP #$20
-.x: PLA
-    PLP
-    RTS
+.x: RTS
 assert pc() <= $FED000
