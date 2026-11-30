@@ -250,7 +250,7 @@ coop_lbl:
 !S     = $7F8040      ; scratch $7F8040-$7F805F
 !T     = $7F8060      ; scratch $7F8060-$7F806F
 !SPD   = $7F8030
-!PADOFF = "NOP : NOP : SEP #$00 : LDA $0000"   ; 68 mc; with the 54-mc JOY2H test the off path = v1.1.1 pad (78) + 44
+!PADOFF = "NOP : NOP"   ; 24 mc (= 68 - 44: the off path only has to stay == v1.2.2 mod 44, the NMI-wait spin period; shorter = smaller NMI window)
 !P2HID = $7F8032      ; ticks the hero has been hidden
 !INS   = $7F8034      ; OAM insert offset for p2_put ($FFFF = append)
 !ATK   = $7F8036      ; P2 swing frames left
