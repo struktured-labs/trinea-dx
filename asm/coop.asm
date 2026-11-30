@@ -964,20 +964,48 @@ assert pc() <= $FEC000
 p2_cam:                ; A16 X16, D=$1400, DB=$7E
     LDA $0067 : CMP $0832 : BEQ + : BRL .x        ; P1 scrolled this tick
 +   LDA $0069 : CMP $0834 : BEQ + : BRL .x
-+   LDA.l !DOWN : BEQ + : BRL .x                  ; a downed P2 doesn't drag the camera
 +   LDA $0825 : AND #$00FF : STA.l !P2T0          ; step (as C0:3385)
-    SEP #$20 : LDA $007B : REP #$20 : BEQ + : BRL .h
+    ; coop-sep guard: P1 less than 8 px from the screen edge on the scroll axis (P2 pushed the camera and P1 then left
+    ; the map's scroll band $0811..$0813, where C0:3320 does nothing): scroll back toward P1, inside the camera range
+    ; the vanilla follow can produce ($0811-$30 .. $0813-$78 vertical / $0813-$B0 horizontal).
+    SEP #$20 : LDA $007B : REP #$20 : BNE .gh
+    LDA $0817 : SEC : SBC $0067 : BMI .gup : CMP #$0008 : BCC .gup
+    CMP #$00A9 : BCS + : BRL .gdone
++   LDA $0813 : SEC : SBC #$0078 : SEC : SBC.l !P2T0 : CMP $0067 : BPL + : BRL .gdone
++   LDA $0067 : CLC : ADC.l !P2T0 : STA $0067
+    LDX #$0003 : BRL .vset
+.gup:
+    LDA $0811 : SEC : SBC #$0030 : CLC : ADC.l !P2T0 : CMP $0067 : BEQ + : BMI + : BRL .gdone
++   LDA $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .gdone
++   STA $0067
+    LDX #$0001 : BRL .vset
+.gh:
+    LDA $0815 : SEC : SBC $0069 : BMI .glf : CMP #$0008 : BCC .glf
+    CMP #$00D9 : BCC .gdone
+    LDA $0813 : SEC : SBC #$00B0 : SEC : SBC.l !P2T0 : CMP $0069 : BMI .gdone
+    LDA $0069 : CLC : ADC.l !P2T0 : STA $0069
+    LDX #$0002 : BRL .hset
+.glf:
+    LDA $0811 : SEC : SBC #$0030 : CLC : ADC.l !P2T0 : CMP $0069 : BEQ + : BPL .gdone
++   LDA $0069 : SEC : SBC.l !P2T0 : BMI .gdone : STA $0069
+    LDX #$0004 : BRL .hset
+.gdone:
+    LDA.l !DOWN : BEQ + : BRL .x                  ; a downed P2 doesn't drag the camera
++   SEP #$20 : LDA $007B : REP #$20 : BEQ + : BRL .h
 +   ; ---- vertical
     LDA.l !P2Y : CMP $0811 : BPL + : BRL .x
 +   CMP $0813 : BMI + : BRL .x
 +   SEC : SBC $0067 : BMI .up : CMP #$0030 : BCC .up
     CMP #$0078 : BCS + : BRL .x
-+   LDA $0817 : SEC : SBC $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x   ; P1 stays in the vanilla deadzone
-+   CMP #$0030 : BCS + : BRL .x                                         ; (else C0:3320 pushes back: tug of war)
++   LDX #$0001 : JSR p2_camlim                                          ; A = P1's low limit ($30, or $08 if P2 walks down)
+    STA.l !P2T1
+    LDA $0817 : SEC : SBC $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x   ; P1 stays in the vanilla deadzone, or (coop-sep)
++   CMP.l !P2T1 : BCS + : BRL .x                                        ; on screen while P2 walks on (see coop_cam*)
 +   LDA $0067 : CLC : ADC.l !P2T0 : STA $0067
     LDX #$0003 : BRA .vset
 .up:
-    LDA $0817 : SEC : SBC $0067 : CLC : ADC.l !P2T0 : CMP #$0078 : BCC + : BRL .x   ; P1 stays in the deadzone
+    LDX #$00FF : JSR p2_camlim : CLC : ADC #$0078 : STA.l !P2T1                     ; $78, or $A9 if P2 walks up
+    LDA $0817 : SEC : SBC $0067 : CLC : ADC.l !P2T0 : CMP.l !P2T1 : BCC + : BRL .x   ; P1 stays in the deadzone / on screen
 +   LDA $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x
 +   STA $0067
     LDX #$0001
@@ -990,12 +1018,14 @@ p2_cam:                ; A16 X16, D=$1400, DB=$7E
 +   CMP $0813 : BMI + : BRL .x
 +   SEC : SBC $0069 : BMI .lf : CMP #$0030 : BCC .lf
     CMP #$00B0 : BCS + : BRL .x
-+   LDA $0815 : SEC : SBC $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x
-+   CMP #$0030 : BCS + : BRL .x
++   LDX #$0101 : JSR p2_camlim : STA.l !P2T1
+    LDA $0815 : SEC : SBC $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x
++   CMP.l !P2T1 : BCS + : BRL .x
 +   LDA $0069 : CLC : ADC.l !P2T0 : STA $0069
     LDX #$0002 : BRA .hset
 .lf:
-    LDA $0815 : SEC : SBC $0069 : CLC : ADC.l !P2T0 : CMP #$00B0 : BCC + : BRL .x
+    LDX #$01FF : JSR p2_camlim : CLC : ADC #$00B0 : STA.l !P2T1                     ; $B0, or $D9 if P2 walks left
+    LDA $0815 : SEC : SBC $0069 : CLC : ADC.l !P2T0 : CMP.l !P2T1 : BCC + : BRL .x
 +   LDA $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x
 +   STA $0069
     LDX #$0004
@@ -1030,6 +1060,26 @@ p2_cam:                ; A16 X16, D=$1400, DB=$7E
     LDA $0806 : AND #$00FF : STA $143E
 .x: REP #$30
     RTS
+; coop-sep: limit for P1 when P2 scrolls. X low byte = the pad-2 direction component that walks toward the edge
+; (1 / $FF), X high byte = axis (0 = y: p2_dytab, 1 = x: p2_dxtab). Low-side scrolls (down/right) get A = $30 (vanilla
+; deadzone) or $08 (P2 walks that way); high-side scrolls (up/left) get A = 0 or $31 / $29, added to $78 / $B0 by the
+; caller ($A9 / $D9): P1 then only has to stay on screen with an 8 px margin. coop_cam* keeps C0:3320 from scrolling back.
+p2_camlim:             ; A16 X16
+    TXA : STA !T+$0C
+    LDA.l $00421A : XBA : AND #$000F : TAX
+    LDA !T+$0C : AND #$FF00 : BNE +
+    LDA.l p2_dytab,x : BRA ++
++   LDA.l p2_dxtab,x
+++  EOR !T+$0C : AND #$00FF : BNE .no         ; not walking toward that edge
+    LDA !T+$0C : AND #$00FF : CMP #$0001 : BNE +
+    LDA #$0008 : RTS
++   LDA !T+$0C : AND #$FF00 : BNE +
+    LDA #$0031 : RTS                          ; $78 + $31 = $A9
++   LDA #$0029 : RTS                          ; $B0 + $29 = $D9
+.no:
+    LDA !T+$0C : AND #$00FF : CMP #$0001 : BNE +
+    LDA #$0030 : RTS
++   LDA #$0000 : RTS
 ; Co-op enemy HP x1.5 (cap $FE; $00/$FF untouched): each new occupant of an enemy slot is scaled once, at the
 ; frame end after its spawn (C1:0487 loads HP from the spawn record). Flag-on path only. Bosses ($0900/$0B00) not yet.
 p2_hpscale:            ; A16 X16, DB=$7E. Per enemy slot, once: HP < 170 -> x1.5 (mark 1); HP 170..254 (x1.5 would pass the
@@ -1398,4 +1448,113 @@ coop_exit:             ; from the hero tick, before P1's event probe. Any M, X16
     REP #$30
     LDA #$0000 : STA.l !XPRB
     RTS
+assert pc() <= $FED000
+
+; =============================================================================================
+; coop-sep: P2 may scroll the camera until P1 is 8 px from the screen edge (p2_cam / p2_camlim), i.e. beyond P1's
+; deadzone. P1's camera follow C0:3320 (3385 vertical: screen y < $30 up / >= $78 down; 33DB horizontal: x < $30
+; left / >= $B0 right) scrolls every tick P1 is outside the deadzone, walking or not, which would pull the camera
+; straight back. With co-op on and P2 spawned and up, the four scroll branches are taken only when P1 walks toward
+; that edge this tick ($124B: 1 up, 2 up-right, 3 right ... 8 up-left) or P1 is within 8 px of the screen edge.
+; Co-op off / P2 not there: the original code.
+;   C0:3390 (down), C0:33B3 (up), C0:33E6 (right), C0:3409 (left): LDA $124B : STA $0836 -> JML : NOP : NOP
+; =============================================================================================
+org $C03390
+    JML coop_cam_d : NOP #2
+org $C033B3
+    JML coop_cam_u : NOP #2
+org $C033E6
+    JML coop_cam_r : NOP #2
+org $C03409
+    JML coop_cam_l : NOP #2
+
+macro camgate(mask, edge, cmp, go, skip)   ; A8 = P1's screen coordinate (kept for the skip path)
+    PHA
+    JSR coop_cam_on : BNE ?van
+    LDA 1,s : CMP.b #<edge> : <cmp> ?van     ; at the screen margin: scroll as vanilla
+    PHX
+    REP #$20 : LDA $124B : AND #$000F : TAX : SEP #$20
+    LDA.l <mask>,x
+    PLX
+    CMP #$00 : BNE ?van
+    PLA
+    JML <skip>
+?van:
+    PLA
+    LDA $124B : STA $0836
+    JML <go>
+endmacro
+
+; P1 outside the map's scroll band ($0811 <= pos < $0813 on the scroll axis; C0:3343 / C0:3370): vanilla never scrolls
+; there because the camera is already at its end ($0811-$30 at the low end, $0813-$78 / $0813-$B0 at the high end).
+; After a P2 push it may not be: then P1 walking toward that map end (or within 8 px of the screen edge) scrolls the
+; camera with the game's own scroll code (same tick, same speed as P1) until it is back at the end value.
+org $C03343            ; SEC : SBC $0067 (: SEP #$20 : STA $0807)
+    JML coop_cam_obv
+org $C03370            ; SEC : SBC $0069 (: SEP #$20 : STA $0806)
+    JML coop_cam_obh
+
+macro camscroll(body)  ; A8. run a C0:3385/33DB scroll branch (it ends PLP : RTS)
+    PHK : PER ?r-1 : PEA !C0RTL
+    PHP
+    LDA $124B : STA $0836
+    JML <body>
+?r:
+endmacro
+
+macro camob(pos, cam, hi, hiedge, mlo, mhi, blo, bhi, cont, van)   ; A16 = P1 pos
+    SEC : SBC <cam>
+    PHA                              ; screen pos (16-bit)
+    SEP #$20
+    JSR coop_cam_on : BEQ + : BRL ?van
++   REP #$20
+    LDA $0825 : AND #$00FF : STA.l !T+$0E
+    LDA <pos> : CMP $0811 : BPL ?high
+    LDA <cam> : SEC : SBC.l !T+$0E : BPL + : BRL ?van16              ; low end: camera after a step >= $0811-$30 ?
++   STA.l !T+$0E
+    LDA $0811 : SEC : SBC #$0030 : CMP.l !T+$0E : BEQ + : BMI + : BRL ?van16
++   LDA 1,s : BMI ?lo : CMP #$0008 : BCC ?lo
+    LDA $124B : AND #$000F : TAX : LDA.l <mlo>,x : AND #$00FF : BNE ?lo : BRL ?van16
+?lo:
+    PLA : SEP #$20
+    %camscroll(<blo>)
+    JML <cont>
+?high:
+    LDA <cam> : CLC : ADC.l !T+$0E : STA.l !T+$0E                    ; high end: camera after a step <= $0813-hi ?
+    LDA $0813 : SEC : SBC.w #<hi> : CMP.l !T+$0E : BPL + : BRL ?van16
++   LDA 1,s : CMP.w #<hiedge> : BCS ?hi2
+    LDA $124B : AND #$000F : TAX : LDA.l <mhi>,x : AND #$00FF : BNE ?hi2 : BRL ?van16
+?hi2:
+    PLA : SEP #$20
+    %camscroll(<bhi>)
+    JML <cont>
+?van16:
+    REP #$20
+?van:
+    REP #$20
+    PLA
+    JML <van>
+endmacro
+
+org $FEC600
+coop_cam_obv: %camob($0817, $0067, $0078, $00A9, coop_cm_u, coop_cm_d, $C033B9, $C03396, $C0334C, $C03347)
+coop_cam_obh: %camob($0815, $0069, $00B0, $00D9, coop_cm_l, coop_cm_r, $C0340F, $C033EC, $C03379, $C03374)
+coop_cam_d: %camgate(coop_cm_d, $A9, BCS, $C03396, $C033D4)
+coop_cam_u: %camgate(coop_cm_u, $08, BCC, $C033B9, $C033D4)
+coop_cam_r: %camgate(coop_cm_r, $D9, BCS, $C033EC, $C0342A)
+coop_cam_l: %camgate(coop_cm_l, $08, BCC, $C0340F, $C0342A)
+coop_cam_on:           ; A8. Z=1: co-op on, P2 spawned and up
+    LDA.l !CO_FLAG+1 : CMP #$02 : BNE .r
+    REP #$20
+    LDA.l !CO_FLAG : CMP #$02C0 : BNE .r16
+    LDA.l !P2SIG : CMP #$A55A : BNE .r16
+    LDA.l !DOWN
+.r16:
+    SEP #$20               ; (SEP keeps Z)
+.r: RTS
+;            -  U  UR R  DR D  DL L  UL
+coop_cm_u: db 0, 1, 1, 0, 0, 0, 0, 0, 1, 0,0,0,0,0,0,0
+coop_cm_d: db 0, 0, 0, 0, 1, 1, 1, 0, 0, 0,0,0,0,0,0,0
+coop_cm_r: db 0, 0, 1, 1, 1, 0, 0, 0, 0, 0,0,0,0,0,0,0
+coop_cm_l: db 0, 0, 0, 0, 0, 0, 1, 1, 1, 0,0,0,0,0,0,0
 assert pc() <= $FED000
