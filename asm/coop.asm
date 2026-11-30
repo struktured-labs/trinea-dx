@@ -250,7 +250,7 @@ coop_lbl:
 !S     = $7F8040      ; scratch $7F8040-$7F805F
 !T     = $7F8060      ; scratch $7F8060-$7F806F
 !SPD   = $7F8030
-!PADOFF = "NOP : NOP : NOP : NOP : SEP #$00"   ; 66 mc; with the 56-mc pad-2 test the off path = v1.1.1 pad (78) + 44
+!PADOFF = "NOP : NOP : SEP #$00 : LDA $0000"   ; 68 mc; with the 54-mc JOY2H test the off path = v1.1.1 pad (78) + 44
 !P2HID = $7F8032      ; ticks the hero has been hidden
 !INS   = $7F8034      ; OAM insert offset for p2_put ($FFFF = append)
 !ATK   = $7F8036      ; P2 swing frames left
@@ -291,7 +291,7 @@ p2_fw:                 ; A8. Stack: 90CF's caller return
     LDA $01CC : AND #$80 : BNE .blank
     LDA.l !CO_FLAG+1 : CMP #$02 : BEQ p2_cand   ; 8-bit pre-tests: keep the off path short
     LDA.l !CB_FLAG+1 : CMP #$02 : BEQ p2_cand
-    LDA.l $7E086E : AND #$10 : BNE p2_join        ; pad 2 Start: drop in
+    LDA.l $00421B : AND #$10 : BNE p2_join        ; pad 2 Start (JOY2H; $086E is reused as a variable in some stages)
     !PADOFF
     JML !C0SPIN
 .blank:
@@ -313,6 +313,7 @@ p2_no:
     JML !C0SPIN
 p2_join2:               ; pad 2 pressed Start on the field with co-op off: turn co-op on, P2 = P1's stats
     LDA $00F0 : BEQ + : BRL p2_no
++   LDA.l $00421B : AND #$20 : BEQ + : BRL p2_no      ; Select+Start is "leave": don't rejoin while it's held
 +                         ; not in the attract demo
     REP #$20
     LDA 2,s
@@ -366,6 +367,8 @@ p2_field:
     JSR p2_cam
     JSR p2_hpscale
     LDA #$FFFF : STA.l !INS
+    BRA .done
+.left:
     BRA .done
 .hide:                     ; hero not drawn: hit blink (short) or room change/cutscene (long)
     LDA.l !P2HID : INC : STA.l !P2HID
@@ -468,6 +471,13 @@ p2_palpick:            ; choose a free OBJ palette 7,6,5 and load $8C into it
 ; ---- per tick: movement, collision, leash, animation ---------------------------------------
 p2_tick:
     REP #$30
+    LDA.l $00421A : XBA : AND #$0030 : CMP #$0030 : BNE +   ; pad 2 Select+Start: P2 leaves (co-op off until Start again)
+    LDA.l !CB_FLAG : CMP #$02C0 : BNE ++         ; the backup only if it's still ours (the field reuses $1D40)
+    LDA #$0000 : STA.l !CB_FLAG
+++  LDA #$0000 : STA.l !CO_FLAG : STA.l !P2SIG : STA.l !DOWN
+    PLA                            ; drop p2_tick's return: skip combat/draw this frame
+    BRL p2_field_left
++
     LDA.l !P2SIG : CMP #$A55A : BEQ +
     JSR p2_spawn
 +   SEP #$20               ; palette stolen by the game? pick again
@@ -496,7 +506,7 @@ p2_tick:
     LDA !SPD : ASL : STA !SPD : BRA ++                            ; P2 Ryo, P1 4 px hero: double
 +   LDA !SPD : LSR : STA !SPD                                  ; P2 4 px hero, P1 Ryo: halve
 ++
-    LDA $086E : AND #$000F
+    LDA.l $00421A : XBA : AND #$000F
     TAX
     LDA.l p2_dirtab,x : AND #$00FF
     BNE + : BRL .idle
@@ -514,7 +524,7 @@ p2_tick:
     JSR p2_blocked : BCS .noX
     LDA.l !P2T0 : STA.l !P2X
 .noX:
-    LDA $086E : AND #$000F : TAX
+    LDA.l $00421A : XBA : AND #$000F : TAX
     LDA.l p2_dytab,x : AND #$00FF : BEQ .noY
     CMP #$0080 : BCC +
     LDA.l !P2Y : SEC : SBC !SPD : BMI .noY : BRA ++
@@ -633,7 +643,7 @@ p2_combat:
     REP #$30
     LDA.l !DOWN : BEQ + : RTS      ; downed: no attack, no damage
 +
-    LDA $086E : AND #$00C0 : STA !T+$00           ; pad 2: B / Y
+    LDA.l $00421A : XBA : AND #$00C0 : STA !T+$00   ; pad 2: B / Y (JOY2H)
     LDA.l !PPAD : EOR #$FFFF : AND !T+$00 : STA !T+$02
     LDA !T+$00 : STA.l !PPAD
     LDA.l !ATK : BNE .run
