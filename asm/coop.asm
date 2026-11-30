@@ -905,3 +905,72 @@ p2_afy: dw 0, -24, -24, 0, 24, 24, 24, 0, -24, 0,0,0,0,0,0,0
 p2_ox:  dw 0,16,0,16,0,16, 0,16
 p2_oy:  dw 0,0,16,16,32,32, 32,32
 p2_tile: dw $88,$8A,$8C,$8E,$6C,$6E, $66,$68
+
+warnpc $FE9F00
+
+; =============================================================================================
+; P2 scrolls the camera (co-op only). The hero tick C0:3187 moves P1 (JSR $3431 -> C0:3320 camera push,
+; which sets $0830/$0805 scroll direction + $0836 for the row/column streamer), then JSR $FF26/$FF77
+; (DX hero speed) and 6 NOPs (C0:31BD). We take those NOPs: JML p2_cam / NOP NOP, back at C0:31C3.
+; No stack use (stale-stack safe). Flag-off cost: +88 mc = 2 NMI-wait spin periods (44 mc), so the wait exits
+; on the same clock as vanilla.
+; Flag on: if P1 didn't scroll this tick ($0830 = 0) and P2 is past the vanilla deadzone on the map's scroll
+; axis ($007B: 0 vertical, $30/$78; else horizontal, $30/$B0), scroll one step ($0827) toward P2, the same
+; writes C0:3385/33DB make, as long as P1 stays fully on screen. $0806/$0807 (P1 screen xy) are refreshed so
+; the tick's epilogue copies the right values to $1241-$1244/$143E/$1440.
+; =============================================================================================
+org $C031BD
+    JML p2_cam
+    NOP #2
+
+org $FE9F00
+p2_cam:
+    SEP #$20
+    LDA.l !CO_FLAG+1 : CMP #$02 : BEQ .cand
+    NOP : LDA $0000                  ; pad: 122+38 = 160 mc vs 72 for the 6 NOPs (+88 = 2 x 44)
+    JML $C031C3
+.cand:
+    LDA $0830 : BEQ + : BRL .x : +              ; P1 scrolled already
+    REP #$20
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ + : BRL .x : +
+    LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .x : +
+    LDA.l !P2HID : AND #$00FF : BEQ + : BRL .x : +
+    LDA $0827 : AND #$00FF : STA.l !P2T0          ; step
+    SEP #$20 : LDA $007B : REP #$20 : BEQ + : BRL .h : +
+    ; ---- vertical
+    LDA.l !P2Y : CMP $0811 : BPL + : BRL .x : + : CMP $0813 : BMI + : BRL .x : +
+    SEC : SBC $0067 : BMI .up : CMP #$0030 : BCC .up
+    CMP #$0078 : BCS + : BRL .x : +
+    LDA $0817 : SEC : SBC $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x : +   ; P1's top must stay on screen
+    CMP #$0008 : BCS + : BRL .x : +
+    LDA $0067 : CLC : ADC.l !P2T0 : STA $0067
+    LDX #$0003 : BRA .vset
+.up:
+    LDA $0817 : SEC : SBC $0067 : CLC : ADC.l !P2T0 : CMP #$00A8 : BCC + : BRL .x : +   ; P1's feet stay on screen
+    LDA $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x : + : STA $0067
+    LDX #$0001
+.vset:
+    LDA $0817 : SEC : SBC $0067
+    SEP #$20 : STA $0807
+    BRL .dir
+.h: ; ---- horizontal
+    LDA.l !P2X : CMP $0811 : BPL + : BRL .x : + : CMP $0813 : BMI + : BRL .x : +
+    SEC : SBC $0069 : BMI .lf : CMP #$0030 : BCC .lf
+    CMP #$00B0 : BCS + : BRL .x : +
+    LDA $0815 : SEC : SBC $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x : +
+    CMP #$0008 : BCS + : BRL .x : +
+    LDA $0069 : CLC : ADC.l !P2T0 : STA $0069
+    LDX #$0002 : BRA .hset
+.lf:
+    LDA $0815 : SEC : SBC $0069 : CLC : ADC.l !P2T0 : CMP #$00D8 : BCC + : BRL .x : +
+    LDA $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x : + : STA $0069
+    LDX #$0004
+.hset:
+    LDA $0815 : SEC : SBC $0069
+    SEP #$20 : STA $0806
+.dir:
+    SEP #$20
+    TXA : STA $0805 : STA $0830
+    LDA.l !P2FAC : STA $0836
+.x: SEP #$20
+    JML $C031C3
