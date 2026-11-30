@@ -264,6 +264,8 @@ coop_lbl:
 !DOWN   = $7F8076     ; P2 downed: ticks left until auto-revive (0 = up)
 !DOWNT  = 300         ; ~20 s at the normal 4-frame tick
 !REVR   = $0018       ; P1 within 24 px (both axes) of downed P2 revives it
+!P1LX   = $7F8080     ; P1 x/y at the previous co-op tick (room-change detection)
+!P1LY   = $7F8082
 !HPMK   = $7F8078     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
@@ -347,7 +349,6 @@ p2_field:
     LDA #$7E
     PHA
     PLB
-    LDA $0406 : CMP #$05 : BNE .hide   ; not plain field play (dialogue/town $80, death $06, exits): P2 hidden
     LDX #$0000             ; hero drawn this tick? (an OAM entry using tile $100)
 -   LDA $2002,x : BNE +
     LDA $2003,x : LSR : BCC +
@@ -377,10 +378,7 @@ p2_field:
     REP #$20
     LDA #$0000 : STA.l !P2SIG   ; respawn next to P1 when the hero reappears
     STA.l !HPMK : STA.l !HPMK+2 : STA.l !HPMK+4 : STA.l !HPMK+6   ; new room: rescan enemy slots
-    SEP #$20
-    LDA $0406 : CMP #$06 : BNE .done   ; both down -> rescue: P2 comes back up with P1
-    REP #$20
-    LDA #$0000 : STA.l !DOWN
+    STA.l !DOWN                 ; downed P2 comes back up after a room change / rescue cutscene
 .done:
     REP #$30
     PLD
@@ -484,6 +482,16 @@ p2_tick:
     PLA                            ; drop p2_tick's return: skip combat/draw this frame
     BRL p2_field_left
 +
+    LDA $0815 : SEC : SBC.l !P1LX : BPL + : EOR #$FFFF : INC   ; P1 jumped > 48 px since last tick (room exit,
++   CMP #$0030 : BCS .jump                                     ; warp): P2 respawns next to P1, back up
+    LDA $0817 : SEC : SBC.l !P1LY : BPL + : EOR #$FFFF : INC
++   CMP #$0030 : BCC .nojump
+.jump:
+    LDA #$0000 : STA.l !P2SIG : STA.l !DOWN
+    STA.l !HPMK : STA.l !HPMK+2 : STA.l !HPMK+4 : STA.l !HPMK+6
+.nojump:
+    LDA $0815 : STA.l !P1LX
+    LDA $0817 : STA.l !P1LY
     LDA.l !P2SIG : CMP #$A55A : BEQ +
     JSR p2_spawn
 +   SEP #$20               ; palette stolen by the game? pick again
