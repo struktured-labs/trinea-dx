@@ -1341,13 +1341,41 @@ coop_exit:             ; from the hero tick, before P1's event probe. Any M, X16
     LDA $0815 : PHA : STA.l !XP1X : LDA $0817 : PHA : STA.l !XP1Y
     LDA $0819 : PHA : LDA $081B : PHA
     LDA $0821 : PHA : LDA $0823 : PHA
-    LDA $00A7 : PHA               ; $A7/$A8: area-event edge state of P1's probe
+    LDA $00A7 : PHA               ; $A7/$A8: script-row edge state of P1's probe
     LDA $0829 : PHA
+    LDA #$0000 : STA.l !XFIR
     ; probe P2's candidate position (pos + step in the held direction), as P1's probe runs after its move and before
-    ; the wall check (exit tiles are usually inside the wall line). Same clamps as C0:3489-34BC.
+    ; the wall check (exit tiles are usually inside the wall line). An 8 px stepper (Ryo) also probes the half step:
+    ; P2 spawns on P1's 4 px grid, so its 8 px grid can straddle a one-tile trigger or the map-edge clamp.
     LDA.l !SPD : BEQ + : CMP #$0009 : BCC ++
 +   LDA #$0004
-++  STA.l !T+$0A
+++  CMP #$0005 : BCC .one
+    PHA
+    LDA #$0004 : STA.l !T+$0A
+    JSR .probe
+    PLA
+    TAX : LDA.l !XFIR : BNE .after : TXA
+.one:
+    STA.l !T+$0A
+    JSR .probe
+.after:
+    REP #$30
+    PLA : STA $0829
+    PLA : STA $00A7
+    PLA : STA $0823 : PLA : STA $0821
+    LDA.l !XFIR : BNE .fired
+    PLA : STA $081B : PLA : STA $0819
+    PLA : STA $0817 : PLA : STA $0815
+    BRA +
+.fired:                           ; an exit script ran and returned (op $10 moved P1): keep its position
+    PLA : PLA : PLA : PLA
++   PLY : PLX
+.x: REP #$20
+    PLA
+    PLP
+    RTL
+
+.probe:                ; A16 X16, !T+$0A = step. Same clamps as C0:3489-34BC. An exit (C0:450E) does not return.
     LDA.l $00421A : XBA : AND #$000F : TAX
     LDA.l !P2X : STA $0815
     LDA.l p2_dxtab,x : AND #$00FF : BEQ .nx
@@ -1363,26 +1391,11 @@ coop_exit:             ; from the hero tick, before P1's event probe. Any M, X16
 +   LDA $0817 : CLC : ADC.l !T+$0A : CMP $080F : BPL .ny
 ++  STA $0817
 .ny:
-    LDA #$0000 : STA.l !XFIR
     LDA #$A55A : STA.l !XPRB
     SEP #$20
     %c0($C03307)                  ; probe point = (x+8, y+32)
-    %c0($C0365A)                  ; events (exits only, see coop_disp*). An exit does not return.
+    %c0($C0365A)                  ; events (exits only, see coop_disp* / coop_scr)
     REP #$30
     LDA #$0000 : STA.l !XPRB
-    PLA : STA $0829
-    PLA : STA $00A7
-    PLA : STA $0823 : PLA : STA $0821
-    LDA.l !XFIR : BNE .fired
-    PLA : STA $081B : PLA : STA $0819
-    PLA : STA $0817 : PLA : STA $0815
-    BRA +
-.fired:                           ; an exit script ran and returned (op $10 moved P1): keep its position,
-    PLA : PLA : PLA : PLA         ; P2 respawns next to P1
-    LDA #$0000 : STA.l !P2SIG
-+   PLY : PLX
-.x: REP #$20
-    PLA
-    PLP
-    RTL
+    RTS
 assert pc() <= $FED000
