@@ -1176,3 +1176,81 @@ coop_death:            ; A8 X? from C1:0154 SEP #$20; stack 1-3,s = C1:015D
     SEP #$20
     BRA .van
 assert pc() <= $FED000
+
+; =============================================================================================
+; coop-sep prototype: enemies target the NEAREST player (separate co-op track: this is a mid-frame hook, so the
+; flag-off path is no longer cycle-identical to v1.2.2; it only has to behave the same).
+; Per-enemy loop C1:01F1-0252 (slot $1801 = 0..6, X = $1803 = object): for a live enemy it runs
+;   C1:0229 JSR $0917 (targeting: C1:0D18 computes direction +$0F / range class +$10 from $0815/$0817)
+;   C1:022C JSR $0FA4 (AI dispatch by type; handlers read $0815/$0817 at C1:21EC/3989/39DF/39EF/3A00/3A13 and
+;                      call the shared step routine C1:3A92)
+;   C1:022F JSR $0269 / C1:0232 JSR $3D18 / C1:0235 JSR $598B
+; and only then the P1-only parts: C1:023F JSR $3BBF, C1:0242 JSR $444E (contact damage into $10BD), C1:0245 JSR $5528.
+; Hook: C1:0229 JML sep_ai. sep_ai runs the same five routines as an RTS chain (return addresses pushed in reverse)
+; and comes back at C1:0238. Co-op on, P2 spawned and up, and this enemy nearer to P2 (|dx|+|dy| on the object's
+; +4/+6 world position): P2's position is put in $0815/$0817 for those five calls and P1's is restored before
+; C1:0238, so the P1 hit checks, the hero tick and everything else still see P1.
+; =============================================================================================
+!SVX   = $7FF1A8      ; P1 x/y saved while P2's are swapped in (also scratch for the distance)
+!SVY   = $7FF1AA
+!TGT   = $7FF1AC      ; 7 bytes: slot n's target this tick (0 = P1, 1 = P2), for QA
+!C1RTL = $0267        ; C1:0268 is an RTL (minus 1 for the RTS trick)
+
+org $C10229
+    JML sep_ai
+    NOP #2             ; C1:022D-0237 are skipped (the chain below replaces them)
+
+org $FEC100
+sep_ai:                ; A8 X16 from the loop; A and X are reloaded by C1:0917, P must be kept
+    PHP
+    REP #$30
+    LDA.l !CO_FLAG : CMP #$02C0 : BEQ .on
+.p1:
+    PLP
+    PEA $0237          ; ... -> C1:0238
+    PEA $598A
+    PEA $3D17
+    PEA $0268
+    PEA $0FA3
+    JML $C10917
+.on:
+    LDA.l !P2SIG : CMP #$A55A : BNE .p1
+    LDA.l $7E1801 : AND #$0007 : TAY
+    LDA.l !DOWN : BNE .t1
+    LDA.l $7E0004,x : SEC : SBC.l $7E0815 : BPL + : EOR #$FFFF : INC
++   STA.l !SVX
+    LDA.l $7E0006,x : SEC : SBC.l $7E0817 : BPL + : EOR #$FFFF : INC
++   CLC : ADC.l !SVX : STA.l !SVX                 ; distance to P1
+    LDA.l $7E0004,x : SEC : SBC.l !P2X : BPL + : EOR #$FFFF : INC
++   STA.l !SVY
+    LDA.l $7E0006,x : SEC : SBC.l !P2Y : BPL + : EOR #$FFFF : INC
++   CLC : ADC.l !SVY                              ; distance to P2
+    CMP.l !SVX : BCC .p2
+.t1:
+    TYX : SEP #$20 : LDA #$00 : STA.l !TGT,x
+    BRL .p1
+.p2:
+    TYX : SEP #$20 : LDA #$01 : STA.l !TGT,x : REP #$20
+    LDA.l $7E0815 : STA.l !SVX
+    LDA.l $7E0817 : STA.l !SVY
+    LDA.l !P2X : STA.l $7E0815
+    LDA.l !P2Y : STA.l $7E0817
+    PLP
+    PHK
+    PER .back-1
+    PEA !C1RTL
+    PEA $598A
+    PEA $3D17
+    PEA $0268
+    PEA $0FA3
+    JML $C10917
+.back:
+    PHP
+    REP #$20
+    PHA
+    LDA.l !SVX : STA.l $7E0815
+    LDA.l !SVY : STA.l $7E0817
+    PLA
+    PLP
+    JML $C10238
+assert pc() <= $FED000
