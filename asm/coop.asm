@@ -272,6 +272,8 @@ coop_lbl:
 !HACC   = $7FF190     ; 7 bytes: refund-mode slots, HP lost not yet refunded (mod 3)
 !BHIT   = $7FF1A0     ; P2's current swing already hit the boss
 !BADJ   = $7FF1A2     ; 2 bytes: pending boss hit in hitbox 0/1 already cut to 2/3
+!ATKW   = $7FF1A6     ; frames since P2's last swing began (cap 255)
+!NMIL   = $7FF1A8     ; NMI counter at the last co-op tick
 !BM     = 12          ; px margin around the phase-2 boss collision rect for P2's swing centre
 !BACC   = $7FF1A4     ; 2 bytes: boss damage carry (mod 3) per hitbox
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
@@ -669,8 +671,18 @@ p2_combat:
     LDA.l $00421A : XBA : AND #$00C0 : STA !T+$00   ; pad 2: B / Y (JOY2H)
     LDA.l !PPAD : EOR #$FFFF : AND !T+$00 : STA !T+$02
     LDA !T+$00 : STA.l !PPAD
+    LDA $149A : AND #$00FF : STA !T+$08            ; !ATKW = frames (NMI counter $149A) since P2's last swing began, capped at 255
+    SEC : SBC.l !NMIL : AND #$00FF : CLC : ADC.l !ATKW
+    CMP #$0100 : BCC + : LDA #$00FF
++   STA.l !ATKW
+    LDA !T+$08 : STA.l !NMIL
     LDA.l !ATK : BNE .run
     LDA !T+$02 : BEQ .hurt
+    LDA.l !P2HO : TAX : LDA.l p2_atkcyc,x : AND #$00FF : STA !T+$08
+    LDA.l !ATKW : CMP !T+$08 : BCS .go             ; no faster than P1's own swing cycle (frames)
+    LDA #$0000 : STA.l !PPAD : BRA .hurt           ; too soon: keep the press (re-read as new next tick while held)
+.go:
+    LDA #$0000 : STA.l !ATKW
     LDA.l !P2HO : TAX : LDA.l p2_atklen,x : AND #$00FF : STA.l !ATK
 .run:
     DEC : STA.l !ATK
@@ -926,6 +938,7 @@ p2_atkanim: db 0,0,0,2,1,1,1,3,0, 0,0,0,0,0,0,0
 p2_atkbase: db 48,52,56
 p2_atklen:  db 4,6,4      ; ticks (anim length: Hornisse 1+1+2, Sara 6 shown of 7, Ryo 1+1+1+1)
 p2_atkhit:  db 2,4,2      ; ATK value on the hit tick (2nd tick of the swing)
+p2_atkcyc:  db 28,28,28   ; min frames between swing starts = P1's B-spam cycle (Sara measured 28 f; Hornisse/Ryo not measurable, same value)
 p2_step:    db 4,4,8      ; base step per tick (C0:5DF3: 4 Hornisse/Sara, 8 Ryo)
 p2_dirtab: db 0,3,7,0, 5,4,6,5, 1,2,8,1, 0,3,7,0
 p2_dxtab:  db 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0
