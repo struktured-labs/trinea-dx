@@ -270,6 +270,9 @@ coop_lbl:
 !P1LY   = $7FF182
 !HLAST  = $7FF188     ; 7 bytes: refund-mode slots, HP at the last tick
 !HACC   = $7FF190     ; 7 bytes: refund-mode slots, HP lost not yet refunded (mod 3)
+!BHIT   = $7FF1A0     ; P2's current swing already hit the boss
+!BADJ   = $7FF1A2     ; 2 bytes: pending boss hit in hitbox 0/1 already cut to 2/3
+!BACC   = $7FF1A4     ; 2 bytes: boss damage carry (mod 3) per hitbox
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
@@ -372,6 +375,7 @@ p2_field:
     JSR p2_hud
     JSR p2_cam
     JSR p2_hpscale
+    JSR p2_boss
     LDA #$FFFF : STA.l !INS
     BRA .done
 .left:
@@ -1070,6 +1074,65 @@ p2_hpscale:            ; A16 X16, DB=$7E. Per enemy slot, once: HP < 170 -> x1.5
     INY : CPY #$0007 : BCS .end : BRL .e
 .end:
     RTS
+; ---- $0900-block bosses (final boss fb: parts' HP 16-bit at $0900+(n-1)*$10, hit through the two hitbox objects
+; in the sprite list at $7E5500/$7E5528 whose handler is D4:F422). A hit is pending in a hitbox object as
+; +$20 = $04, +$25 = damage; D4:F422 applies it to the part it covers ($0963/$0964) next frame, with the game's own
+; hit effect / kill. Co-op, frame end only: (1) P2's swing posts such a hit (3, once per swing) when P2 is at the
+; hitbox; (2) every pending hit (P1's or P2's) is cut to 2/3 (mod-3 carry per hitbox) = boss HP x1.5.
+p2_boss:               ; A16 X16, DB=$7E
+    LDA.l !ATK : BNE +
+    STA.l !BHIT            ; swing over: P2 may hit again
++   LDX #$0500 : LDY #$0000 : JSR .one
+    LDX #$0528 : LDY #$0001 : JSR .one
+    REP #$20
+    RTS
+.no:
+    RTS
+.one:
+    SEP #$20
+    LDA $5013,x : CMP #$22 : BNE .no
+    LDA $5014,x : CMP #$F4 : BNE .no
+    LDA $5015,x : CMP #$D4 : BNE .no
+    LDA.l !BHIT : BNE .pend
+    LDA.l !ATK : BEQ .pend
+    LDA $5020,x : BNE .pend
+    REP #$20
+    LDA $5007,x : CLC : ADC #$0030 : STA.l !T
+    LDA.l !P2X : CLC : ADC #$0018 : SEC : SBC $5001,x
+    CMP.l !T : BCS .pend
+    LDA $5009,x : CLC : ADC #$0030 : STA.l !T
+    LDA.l !P2Y : CLC : ADC #$0010 : SEC : SBC $5003,x
+    CMP.l !T : BCS .pend
+    SEP #$20
+    LDA #$04 : STA $5020,x
+    LDA #$03 : STA $5025,x
+    LDA #$01 : STA.l !BHIT
+.pend:
+    SEP #$20
+    LDA $5020,x : CMP #$04 : BNE .clr
+    PHX : TYX : LDA.l !BADJ,x : PLX
+    CMP #$00 : BNE .out                ; this pending hit is already cut
+    LDA $5025,x : STA.l !T+4
+    PHX : TYX : LDA.l !BACC,x : PLX
+    CLC : ADC.l !T+4 : BCC + : LDA #$FF
++   STA.l !T+6
+    LDA #$00 : STA.l !T+8
+-   LDA.l !T+6 : CMP #$03 : BCC +
+    SBC #$03 : STA.l !T+6
+    LDA.l !T+8 : INC : STA.l !T+8
+    BRA -
++   PHX : TYX
+    LDA.l !T+6 : STA.l !BACC,x
+    LDA #$01 : STA.l !BADJ,x
+    PLX
+    LDA.l !T+4 : SEC : SBC.l !T+8 : BNE + : INC
++   STA $5025,x
+    BRA .out
+.clr:
+    PHX : TYX : LDA #$00 : STA.l !BADJ,x : PLX
+.out:
+    RTS
+
 p2_slot: dw $1808,$1851,$189A,$18E3,$192C,$1975,$19BE
 p2_camfac: db 0,1,3,5,7     ; scroll dir 1 up,2 right,3 down,4 left -> facing
 
