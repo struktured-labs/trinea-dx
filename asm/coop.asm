@@ -1192,11 +1192,13 @@ p2_bhurt:              ; A16 X16, DB=$7E
     LDA.l !DOWN : BNE .x
     LDA.l !INV : BNE .x
     LDA $5514 : CMP #$C8A8 : BEQ +
-.x: RTS
+    CMP #$D4F4 : BNE .x
 +   LDA.l !P2X : CLC : ADC $143E : SEC : SBC $0815 : STA.l !T      ; P2 in the boss code's hero coordinates
     LDA.l !P2Y : CLC : ADC $1440 : SEC : SBC $0817 : STA.l !T+2
     LDA #$0000 : STA.l !T+4
-    LDA $0B06 : AND #$00FF
+    LDA $5514 : CMP #$D4F4 : BNE + : BRL .ph1
+.x: RTS
++   LDA $0B06 : AND #$00FF
     CMP #$0001 : BEQ .s1
     CMP #$0002 : BNE + : BRL .s2
 +
@@ -1243,6 +1245,45 @@ p2_bhurt:              ; A16 X16, DB=$7E
     JSR p2_ouch
     REP #$30
 +   RTS
+; phase 1 (D4 loop). The game's hero tests: D4:E7ED seven shots at $0988+8n (4), D4:EA81 the chaser at $09C0 (10),
+; D4:ECD6 five objects at $09C9+16n (2), D4:EE8C the area attack while $0987 is 1..$36 (10: hero x >= $50, y < $50).
+; A shot/object that hits P2 is cleared the way the game clears it for P1.
+.ph1:
+    LDX #$0000
+.a: LDA $0988,x : AND #$00FF : BEQ .na
+    LDA $098A,x : SEC : SBC.l !T : %bhr($0008,$0018,.na)
+    LDA $098C,x : SEC : SBC.l !T+2 : BMI .na
+    CMP #$0018 : BCS .na
+    STZ $0988,x
+    LDA.l !T+4 : CLC : ADC #$0004 : STA.l !T+4
+.na:
+    TXA : CLC : ADC #$0008 : TAX : CPX #$0038 : BCC .a
+    LDA $09C0 : AND #$00FF : BEQ .nb
+    LDA $09C3 : SEC : SBC.l !T : %bhr($0018,$0018,.nb)
+    LDA $09C5 : SEC : SBC.l !T+2 : BMI .nb
+    CMP #$0020 : BCS .nb
+    LDA #$0001 : STA $09C0
+    LDA.l !T+4 : CLC : ADC #$000A : STA.l !T+4
+.nb:
+    LDX #$0000
+.c: LDA $09C9,x : AND #$00FF : BEQ .nc
+    LDA $09CB,x : SEC : SBC.l !T : %bhr($0008,$0018,.nc)
+    LDA $09CD,x : SEC : SBC.l !T+2 : BMI .nc
+    CMP #$0018 : BCC .nc
+    CMP #$0028 : BCS .nc
+    STZ $09C9,x
+    LDA.l !T+4 : CLC : ADC #$0002 : STA.l !T+4
+.nc:
+    TXA : CLC : ADC #$0010 : TAX : CPX #$0050 : BCC .c
+    LDA $0987 : AND #$00FF : BEQ .nd
+    CMP #$0037 : BCS .nd
+    LDA.l !T : BMI .nd
+    CMP #$0050 : BCC .nd
+    LDA.l !T+2 : BMI +
+    CMP #$0050 : BCS .nd
++   LDA.l !T+4 : CLC : ADC #$000A : STA.l !T+4
+.nd:
+    BRL .end
 
 p2_slot: dw $1808,$1851,$189A,$18E3,$192C,$1975,$19BE
 p2_camfac: db 0,1,3,5,7     ; scroll dir 1 up,2 right,3 down,4 left -> facing
