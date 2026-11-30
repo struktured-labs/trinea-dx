@@ -264,6 +264,7 @@ coop_lbl:
 !DOWN   = $7F8076     ; P2 downed: ticks left until auto-revive (0 = up)
 !DOWNT  = 300         ; ~20 s at the normal 4-frame tick
 !REVR   = $0018       ; P1 within 24 px (both axes) of downed P2 revives it
+!HPMK   = $7F8078     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
 ; NMI wait: LDA #$32 : JMP $8D77. We take over those 5 bytes, so the credits, ending and every other
@@ -362,6 +363,8 @@ p2_field:
     JSR p2_draw
     LDA #$0050 : STA.l !INS        ; HUD readout: entry 20, among the HUD sprites
     JSR p2_hud
+    JSR p2_cam
+    JSR p2_hpscale
     LDA #$FFFF : STA.l !INS
     BRA .done
 .hide:                     ; hero not drawn: hit blink (short) or room change/cutscene (long)
@@ -909,68 +912,104 @@ p2_tile: dw $88,$8A,$8C,$8E,$6C,$6E, $66,$68
 warnpc $FE9F00
 
 ; =============================================================================================
-; P2 scrolls the camera (co-op only). The hero tick C0:3187 moves P1 (JSR $3431 -> C0:3320 camera push,
-; which sets $0830/$0805 scroll direction + $0836 for the row/column streamer), then JSR $FF26/$FF77
-; (DX hero speed) and 6 NOPs (C0:31BD). We take those NOPs: JML p2_cam / NOP NOP, back at C0:31C3.
-; No stack use (stale-stack safe). Flag-off cost: +88 mc = 2 NMI-wait spin periods (44 mc), so the wait exits
-; on the same clock as vanilla.
-; Flag on: if P1 didn't scroll this tick ($0830 = 0) and P2 is past the vanilla deadzone on the map's scroll
-; axis ($007B: 0 vertical, $30/$78; else horizontal, $30/$B0), scroll one step ($0827) toward P2, the same
-; writes C0:3385/33DB make, as long as P1 stays fully on screen. $0806/$0807 (P1 screen xy) are refreshed so
-; the tick's epilogue copies the right values to $1241-$1244/$143E/$1440.
+; P2 scrolls the camera (co-op only; called from p2_field at the frame end, so the flag-off path is untouched).
+; At the frame end the camera $0067/$0069 is compared by the NMI against $0832/$0834 (saved by the hero tick
+; C0:3187 at its start) and the changed row/column is streamed (C0:063D); the BG scroll $0077/$0079 follows
+; on the next tick (C0:2FD8). So a P2 push made here streams exactly like a P1 push made during the tick.
+; If P1 didn't move the camera this tick and P2 is past the vanilla deadzone on the map's scroll axis
+; ($007B: 0 vertical $30/$78, else horizontal $30/$B0), scroll one step ($0827) toward P2, as long as P1 stays
+; fully on screen. P1's screen xy ($0806/$0807 and the copies at $1241-$1244/$143E/$1440) are refreshed.
 ; =============================================================================================
-org $C031BD
-    JML p2_cam
-    NOP #2
-
-org $FE9F00
-p2_cam:
-    SEP #$20
-    LDA.l !CO_FLAG+1 : CMP #$02 : BEQ .cand
-    NOP : LDA $0000                  ; pad: 122+38 = 160 mc vs 72 for the 6 NOPs (+88 = 2 x 44)
-    JML $C031C3
-.cand:
-    LDA $0830 : BEQ + : BRL .x : +              ; P1 scrolled already
-    REP #$20
-    LDA.l !CO_FLAG : CMP #$02C0 : BEQ + : BRL .x : +
-    LDA.l !P2SIG : CMP #$A55A : BEQ + : BRL .x : +
-    LDA.l !P2HID : AND #$00FF : BEQ + : BRL .x : +
-    LDA $0827 : AND #$00FF : STA.l !P2T0          ; step
-    SEP #$20 : LDA $007B : REP #$20 : BEQ + : BRL .h : +
-    ; ---- vertical
-    LDA.l !P2Y : CMP $0811 : BPL + : BRL .x : + : CMP $0813 : BMI + : BRL .x : +
-    SEC : SBC $0067 : BMI .up : CMP #$0030 : BCC .up
-    CMP #$0078 : BCS + : BRL .x : +
-    LDA $0817 : SEC : SBC $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x : +   ; P1's top must stay on screen
-    CMP #$0008 : BCS + : BRL .x : +
-    LDA $0067 : CLC : ADC.l !P2T0 : STA $0067
+p2_cam:                ; A16 X16, D=$1400, DB=$7E
+    LDA $0067 : CMP $0832 : BEQ + : BRL .x        ; P1 scrolled this tick
++   LDA $0069 : CMP $0834 : BEQ + : BRL .x
++   LDA.l !DOWN : BEQ + : BRL .x                  ; a downed P2 doesn't drag the camera
++   LDA $0825 : AND #$00FF : STA.l !P2T0          ; step (as C0:3385)
+    SEP #$20 : LDA $007B : REP #$20 : BEQ + : BRL .h
++   ; ---- vertical
+    LDA.l !P2Y : CMP $0811 : BPL + : BRL .x
++   CMP $0813 : BMI + : BRL .x
++   SEC : SBC $0067 : BMI .up : CMP #$0030 : BCC .up
+    CMP #$0078 : BCS + : BRL .x
++   LDA $0817 : SEC : SBC $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x   ; P1 stays in the vanilla deadzone
++   CMP #$0030 : BCS + : BRL .x                                         ; (else C0:3320 pushes back: tug of war)
++   LDA $0067 : CLC : ADC.l !P2T0 : STA $0067
     LDX #$0003 : BRA .vset
 .up:
-    LDA $0817 : SEC : SBC $0067 : CLC : ADC.l !P2T0 : CMP #$00A8 : BCC + : BRL .x : +   ; P1's feet stay on screen
-    LDA $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x : + : STA $0067
+    LDA $0817 : SEC : SBC $0067 : CLC : ADC.l !P2T0 : CMP #$0078 : BCC + : BRL .x   ; P1 stays in the deadzone
++   LDA $0067 : SEC : SBC.l !P2T0 : BPL + : BRL .x
++   STA $0067
     LDX #$0001
 .vset:
     LDA $0817 : SEC : SBC $0067
     SEP #$20 : STA $0807
-    BRL .dir
+    BRL .cp
 .h: ; ---- horizontal
-    LDA.l !P2X : CMP $0811 : BPL + : BRL .x : + : CMP $0813 : BMI + : BRL .x : +
-    SEC : SBC $0069 : BMI .lf : CMP #$0030 : BCC .lf
-    CMP #$00B0 : BCS + : BRL .x : +
-    LDA $0815 : SEC : SBC $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x : +
-    CMP #$0008 : BCS + : BRL .x : +
-    LDA $0069 : CLC : ADC.l !P2T0 : STA $0069
+    LDA.l !P2X : CMP $0811 : BPL + : BRL .x
++   CMP $0813 : BMI + : BRL .x
++   SEC : SBC $0069 : BMI .lf : CMP #$0030 : BCC .lf
+    CMP #$00B0 : BCS + : BRL .x
++   LDA $0815 : SEC : SBC $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x
++   CMP #$0030 : BCS + : BRL .x
++   LDA $0069 : CLC : ADC.l !P2T0 : STA $0069
     LDX #$0002 : BRA .hset
 .lf:
-    LDA $0815 : SEC : SBC $0069 : CLC : ADC.l !P2T0 : CMP #$00D8 : BCC + : BRL .x : +
-    LDA $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x : + : STA $0069
+    LDA $0815 : SEC : SBC $0069 : CLC : ADC.l !P2T0 : CMP #$00B0 : BCC + : BRL .x
++   LDA $0069 : SEC : SBC.l !P2T0 : BPL + : BRL .x
++   STA $0069
     LDX #$0004
 .hset:
     LDA $0815 : SEC : SBC $0069
     SEP #$20 : STA $0806
-.dir:
+.cp:                   ; as the hero tick epilogue C0:31C3
     SEP #$20
-    TXA : STA $0805 : STA $0830
-    LDA.l !P2FAC : STA $0836
-.x: SEP #$20
-    JML $C031C3
+    TXA : STA $0805 : STA $0065 : STA $0830   ; scroll direction (C0:3385/33DB)
+    LDA.l p2_camfac,x : STA $0836  ; NMI smooth scroll (C0:05F7) dispatches on this facing
+    REP #$20               ; NMI moves $0832/$0834 one smooth-scroll step toward the camera, then the next tick
+    LDA $0825 : AND #$00FF ; resyncs them (C0:319C): pre-place them one step away so that one NMI lands exactly
+    CMP #$0008 : BNE + : LDA #$0004 : BRA ++
++   CMP #$0004 : BNE + : LDA #$0002 : BRA ++
++   LDA #$0001
+++  STA.l !P2T1
+    CPX #$0001 : BNE + : LDA $0067 : CLC : ADC.l !P2T1 : STA $0832 : BRA .sp
++   CPX #$0003 : BNE + : LDA $0067 : SEC : SBC.l !P2T1 : STA $0832 : BRA .sp
++   CPX #$0002 : BNE + : LDA $0069 : SEC : SBC.l !P2T1 : STA $0834 : BRA .sp
++   LDA $0069 : CLC : ADC.l !P2T1 : STA $0834
+.sp:
+    SEP #$20
+    PHD : PEA $0000 : PLD
+    PHB : LDA #$00 : PHA : PLB
+    %c0($C02FD8)                   ; BG scroll $0077/$0079 + stream the new edge (C0:3008/302F/305A/3080) + C0:3162
+    PLB : PLD
+    SEP #$20
+    LDA $0806 : STA $1242 : STA $1244
+    LDA $0807 : STA $1241 : STA $1243
+    REP #$20
+    AND #$00FF : STA $1440
+    LDA $0806 : AND #$00FF : STA $143E
+.x: REP #$30
+    RTS
+; Co-op enemy HP x1.5 (cap $FE; $00/$FF untouched): each new occupant of an enemy slot is scaled once, at the
+; frame end after its spawn (C1:0487 loads HP from the spawn record). Flag-on path only. Bosses ($0900/$0B00) not yet.
+p2_hpscale:            ; A16 X16, DB=$7E
+    LDX #$1808
+    LDY #$0000
+.e: SEP #$20
+    LDA $0045,x : BNE +
+    TYX : LDA #$00 : STA.l !HPMK,x : BRA .nx0       ; empty slot: forget
++   TYX : LDA.l !HPMK,x : BNE .nx0                   ; already scaled
+    LDA #$01 : STA.l !HPMK,x
+    REP #$20 : TYA : ASL : TAX : LDA.l p2_slot,x : TAX : SEP #$20
+    LDA $001F,x : BEQ .nx : CMP #$FF : BEQ .nx
+    LSR : CLC : ADC $001F,x : BCC + : LDA #$FE
++   STA $001F,x
+    BRA .nx
+.nx0:
+    REP #$20 : TYA : ASL : TAX : LDA.l p2_slot,x : TAX
+.nx:
+    REP #$20
+    TXA : CLC : ADC #$0049 : TAX
+    INY : CPY #$0007 : BCC .e
+    RTS
+p2_slot: dw $1808,$1851,$189A,$18E3,$192C,$1975,$19BE
+p2_camfac: db 0,1,3,5,7     ; scroll dir 1 up,2 right,3 down,4 left -> facing
