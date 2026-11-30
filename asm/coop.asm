@@ -939,7 +939,7 @@ p2_atkanim: db 0,0,0,2,1,1,1,3,0, 0,0,0,0,0,0,0
 p2_atkbase: db 48,52,56
 p2_atklen:  db 4,6,4      ; ticks (anim length: Hornisse 1+1+2, Sara 6 shown of 7, Ryo 1+1+1+1)
 p2_atkhit:  db 2,4,2      ; ATK value on the hit tick (2nd tick of the swing)
-p2_atkcyc:  db 28,28,28   ; min frames between swing starts = P1's B-spam cycle (Sara measured 28 f; Hornisse/Ryo not measurable, same value)
+p2_atkcyc:  db 20,28,40   ; min frames between swing starts = P1's own fastest cycle per hero, measured on v1.2.2: Hornisse 20 (B held), Sara 28 (B spam), Ryo 40 (B held or spam; one 3-strike burst)
 p2_step:    db 4,4,8      ; base step per tick (C0:5DF3: 4 Hornisse/Sara, 8 Ryo)
 p2_dirtab: db 0,3,7,0, 5,4,6,5, 1,2,8,1, 0,3,7,0
 p2_dxtab:  db 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0
