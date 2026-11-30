@@ -283,7 +283,6 @@ coop_lbl:
 !XSV  = $7FF1C0        ; 8 words: $0815 $0817 $0819 $081B $0821 $0823 $00A7 $0829
 !XSTP = $7FF1D0        ; step of the probe being run
 !XST2 = $7FF1D2        ; pending second probe step (8 px stepper: 4 first, then 8), 0 = none
-!XTMP = $7FF1D4
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
@@ -1374,11 +1373,13 @@ coop_scr:              ; M=0 from the dispatch (or M=1 via tile type 6); Y -> sc
 ; (a PHA around the call) crashed the game at the end of the fade-in (soak v122_exit_s11_05 seed 1000). So P2's
 ; probe is a plain JSR from C0 (coop_ev2), everything saved lives in RAM (!XSV), and coop_pre / coop_post leave by
 ; dropping their own JSL return address. A, X, Y are free here (each routine of the chain loads its own); P is kept.
+; Co-op off: coop_pre reads !XPRB and the flag, then leaves: no RAM is written.
 macro leave(target)    ; P on the stack, then our JSL return: drop the return, restore P, go to <target> in C0
-    SEP #$20
-    PLA : STA.l !XTMP
+    SEP #$20           ; (P waits in Y: no RAM write on the co-op-off path; C0:365A / 38EF overwrite Y anyway)
+    REP #$10
+    PLA : TAY
     PLA : PLA : PLA
-    LDA.l !XTMP : PHA
+    TYA : PHA
     PLP
     JML <target>
 endmacro
