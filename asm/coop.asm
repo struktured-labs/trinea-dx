@@ -21,6 +21,7 @@
                      ; scene loads wipe $7FF000-$7FFFFF (tilemap scratch). $7F80F0-FF is also a
                      ; tilemap buffer wiped by some scene loaders; !CB_* restores it.
 !CO_HERO = $7F80FA   ; P2's hero 1-3 once spawned (0 = not yet / auto)
+!TRARM   = $7F80FB   ; 1 = ignore P1-touch revive until P1 leaves the radius (after a downed regroup)
 !CB_FLAG = $7E1D40   ; backup copy, same 16-byte layout (F0-FF <-> 1D40-1D4F)
 !CB_SIG  = $7E1D46
 !CB_DOWN = $7E1D48
@@ -271,7 +272,7 @@ coop_lbl:
 !P2FT   = $7FF170     ; P2's frame table (CE: offset, from CE:(h-1)*4)
 !P2AL   = $7FF172     ; P2's anim list (CE:(h-1)*4+2)
 !P2HO   = $7FF174     ; (h-1): index into the per-hero tables
-!DOWN   = !CO_DOWN    ; alias: persistent (was $7FF176, wiped on scene loads)
+!DOWN   = $7F80F8     ; same as !CO_DOWN; persistent (was $7FF176, wiped on scene loads)
 !DOWNT  = 300         ; ~20 s at the normal 4-frame tick
 !REVR   = $0018       ; P1 within 24 px (both axes) of downed P2 revives it
 !P1LX   = $7FF180     ; P1 x/y at the previous co-op tick (room-change detection)
@@ -436,12 +437,15 @@ p2_spawn:              ; A16 X16
     LDA #$A55A : STA.l !P2SIG
     LDA.l !P2X : STA.l !XSX : LDA.l !P2Y : STA.l !XSY
     LDA #$0000 : STA.l !XARM
-    LDA.l !DOWN : BNE +
+    LDA.l !DOWN : BNE .dn
     SEP #$20
     LDA.l !CO_P2 : BNE ++
     LDA.l !CO_P2+1 : LSR : BNE +++ : INC
 +++ STA.l !CO_P2
 ++  REP #$20
+    BRA +
+.dn:
+    SEP #$20 : LDA #$01 : STA.l !TRARM : REP #$20   ; just regrouped while down: don't instant-revive
 +   JSR p2_hero
     JSR p2_palpick
     RTS
@@ -547,7 +551,8 @@ p2_tick:
     LDA.l !P2FAC : AND #$000F : CMP #$0009 : BCC + : LDA #$0005
 +   STA.l !P2T2                    ; hold the facing's frame
     LDA #$0001 : STA !T+$04
-    BRL .leash
+    JSR p2_anim                    ; downed: stay put (no leash), so P1 can walk off and come back to revive
+    RTS
 .up:
     LDA.l !ATK : BEQ +
     LDA.l !P2HO : TAX : LDA.l p2_atkbase,x : AND #$00FF : STA !T+$06
@@ -609,10 +614,16 @@ p2_tick:
 
 p2_downed:             ; A16 X16. C=1 still down, C=0 revived now (half life, 2 s invulnerable)
     DEC : STA.l !DOWN : BEQ .rev
-    LDA $0815 : SEC : SBC.l !P2X : JSR p2_abs : CMP #!REVR : BCS .still
-    LDA $0817 : SEC : SBC.l !P2Y : JSR p2_abs : CMP #!REVR : BCS .still
+    LDA $0815 : SEC : SBC.l !P2X : JSR p2_abs : CMP #!REVR : BCS .away
+    LDA $0817 : SEC : SBC.l !P2Y : JSR p2_abs : CMP #!REVR : BCS .away
+    LDA.l !TRARM : AND #$00FF : BNE .still     ; regrouped on top of P1: wait until they walk off
+    BRA .rev
+.away:
+    SEP #$20 : LDA #$00 : STA.l !TRARM : REP #$20
+    BRA .still
 .rev:
     LDA #$0000 : STA.l !DOWN
+    SEP #$20 : STA.l !TRARM : REP #$20
     SEP #$20
     LDA.l !CO_P2+1 : LSR : BNE + : INC
 +   STA.l !CO_P2
