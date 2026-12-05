@@ -1491,33 +1491,35 @@ endmacro
 %tx($C10D3E) : %tx($C10DF6) : %tx($C10E53) : %tx($C10E71) : %tx($C13989) : %tx($C139DF) : %tx($C13A13)
 %ty($C10D67) : %ty($C10DD1) : %ty($C10E9B) : %ty($C10ED2) : %ty($C121EC) : %ty($C139EF) : %ty($C13A00)
 
-org $C10229
-    JML sep_ai
-    NOP #2             ; C1:022D-0237 are skipped (the chain below replaces them)
-org $C146F4
-    JML sep_s1
+; The pair is set by JSLs that RETURN before the AI runs, so C1:0229-0237 stay the vanilla JSR $0917 / $0FA4 /
+; $0269 / $3D18 / $598B. (c9f8a03-9441eb1 JML'd from C1:0229 and replayed those five calls as a PEA return chain:
+; with five return addresses stacked at once, a routine that drops its own return to abort the rest of the object
+; update resumed the chain instead. Co-op OFF, deterministic: the Vampierre intro (room 23) hung on the fade after
+; Gostelo's "I'll prepare it at once", NMI stopped, black screen.)
+;   C1:0203 LDA $000048,x (A8): every path from the live-enemy checks into C1:0229 runs it -> JSL sep_ai (redoes it)
+;   C1:46EB / C1:4A2B STZ $1801 : STZ $1803 (A16, loop init of the two scripted loops, every frame) -> JSL sep_s1
+org $C10203
+    JSL sep_ai
+org $C146EB
+    JSL sep_s1
     NOP #2
-org $C14A34
-    JML sep_s2
+org $C14A2B
+    JSL sep_s1
     NOP #2
 
 org $FEC100
-sep_ai:                ; A8 X16 from the loop; A and X are reloaded by C1:0917, P must be kept
+sep_ai:                ; from C1:0203. A8 X16, X = object; DB = $00. Out: A = $0048,x (flags as LDA), X/Y kept
     PHP
     REP #$30
+    PHA
     LDA.l !CO_FLAG : CMP #$02C0 : BEQ .on
 .p1:
     LDA.l $7E0815 : STA.l $7E0000+!TX
     LDA.l $7E0817 : STA.l $7E0000+!TY
-    PLP
-    PEA $0237          ; RTS chain: 0917 -> 0FA4 -> 0269 -> 3D18 -> 598B -> C1:0238
-    PEA $598A
-    PEA $3D17
-    PEA $0268
-    PEA $0FA3
-    JML $C10917
+    BRL .out
 .on:
     LDA.l !P2SIG : CMP #$A55A : BNE .p1
+    PHY
     LDA.l $7E1801 : AND #$0007 : TAY
     LDA.l !DOWN : BNE .t1
     LDA.l $7E0004,x : SEC : SBC.l $7E0815 : BPL + : EOR #$FFFF : INC
@@ -1530,36 +1532,26 @@ sep_ai:                ; A8 X16 from the loop; A and X are reloaded by C1:0917, 
 +   CLC : ADC.l !SVY                              ; distance to P2
     CMP.l !SVX : BCC .p2
 .t1:
-    TYX : SEP #$20 : LDA #$00 : STA.l !TGT,x : REP #$20
+    PHX : TYX : SEP #$20 : LDA #$00 : STA.l !TGT,x : REP #$20 : PLX
+    PLY
     BRL .p1
 .p2:
-    TYX : SEP #$20 : LDA #$01 : STA.l !TGT,x : REP #$20
+    PHX : TYX : SEP #$20 : LDA #$01 : STA.l !TGT,x : REP #$20 : PLX
+    PLY
     LDA.l !P2X : STA.l $7E0000+!TX
     LDA.l !P2Y : STA.l $7E0000+!TY
-    PLP
-    PEA $0237
-    PEA $598A
-    PEA $3D17
-    PEA $0268
-    PEA $0FA3
-    JML $C10917
-sep_p1:                ; target = P1; P kept
-    PHP
-    REP #$20
+.out:
+    PLA
+    PLP                ; A8 X16 as at C1:0203
+    LDA.l $000048,x    ; the displaced instruction
+    RTL
+sep_s1:                ; from C1:46EB / C1:4A2B, A16: STZ $1801 : STZ $1803, target = P1; A and P kept
+    STZ $1801 : STZ $1803
+    PHP : PHA
     LDA.l $7E0815 : STA.l $7E0000+!TX
     LDA.l $7E0817 : STA.l $7E0000+!TY
-    PLP
-    RTS
-sep_s1:
-    JSR sep_p1
-    PEA $46F9
-    PEA $0FA3
-    JML $C10917
-sep_s2:
-    JSR sep_p1
-    PEA $4A39
-    PEA $0FA3
-    JML $C10917
+    PLA : PLP
+    RTL
 assert pc() <= $FED000
 
 ; ---- coop-sep, bosses: the D4 (final boss, $0900 parts) and C8 ($0B00) boss code reads the player's SCREEN position
