@@ -2000,8 +2000,11 @@ coop_save:                 ; A8 X16, X = slot+$89 (last of the 10 P1 bytes just 
     LDA.l !CO_P2   : STA.l $300000,x : INX
     LDA.l !CO_HERO : STA.l $300000,x
 .x: PLP
-    REP #$20
-    PLX
+    REP #$20               ; the displaced PLX pulls the caller's X from BELOW our 3-byte JSL return
+    LDA 4,s : TAX          ; (a bare PLX here took the return address and the RTL jumped to junk: every
+    LDA 2,s : STA 4,s      ;  in-game save crashed, co-op on or off). Move the return up 2 bytes, drop 2.
+    LDA 1,s : STA 3,s      ; A is free: C0:12CE TXY / LDX #$12E4 / LDA #$001F
+    PLA
     RTL
 
 coop_load:                 ; A8 X16, X = slot+$89 (just loaded P1 $10BF)
