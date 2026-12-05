@@ -23,6 +23,7 @@
 !CO_HERO = $7F80FA   ; P2's hero 1-3 once spawned (0 = not yet / auto)
 !TRARM   = $7F80FB   ; 1 = ignore P1-touch revive until P1 leaves the radius (after a downed regroup)
 !CB_FLAG = $7E1D40   ; backup copy, same 16-byte layout (F0-FF <-> 1D40-1D4F)
+!CB_P2   = $7E1D43
 !CB_SIG  = $7E1D46
 !CB_DOWN = $7E1D48
 !CB_HERO = $7E1D4A
@@ -359,7 +360,13 @@ p2_join2:               ; pad 2 pressed Start on the field with co-op off: turn 
     BRL p2_no
 +   SEP #$20
     REP #$20 : LDA.l !CO_SIG : CMP #$5AA5 : SEP #$20 : BEQ +  ; keep saved P2 stats
-    LDA $10B7 : STA.l !CO_P2 : STA.l !CO_P2+1     ; first join: P2 starts from P1's stats
+    REP #$20 : LDA.l !CB_SIG : CMP #$5AA5 : SEP #$20 : BNE ++ ; primary wiped after load: use backup
+    LDA.l !CB_P2   : STA.l !CO_P2
+    LDA.l !CB_P2+1 : STA.l !CO_P2+1
+    LDA.l !CB_P2+2 : STA.l !CO_P2+2
+    LDA.l !CB_HERO : STA.l !CO_HERO
+    BRA +
+++  LDA $10B7 : STA.l !CO_P2 : STA.l !CO_P2+1     ; first join: P2 starts from P1's stats
     LDA $10B8 : STA.l !CO_P2+2
 +   LDA #$00 : STA.l !CO_TURN
     REP #$20
@@ -1978,10 +1985,15 @@ assert pc() <= $FEE800
 ; Old / v1.2.2 saves have no "C2" signature: load uses P2 defaults (P1's max/specials).
 ; Saving without P2 ever initialised leaves those six bytes untouched.
 ; =============================================================================================
-org $C012CE
+; Hook sites verified against v1.2.2 / unpatched DX:
+;   C0:12CA  E8 C2 20 FA        INX : REP #$20 : PLX
+;   C0:12CE  9B A2 E4 12        TXY : LDX #$12E4  (must stay; earlier hook overwrote this)
+;   C0:1395  7A 82 81 FB        PLY : BRL $C00F1A  (epilogue is PLD : PLP : RTS)
+; A first pass org'd one byte late (12CE / 1396) and JML'd $C00F1B (skips PLD) — load hung on a black fade.
+org $C012CA
     JSL coop_save          ; was INX : REP #$20 : PLX (4 bytes)
-org $C01396
-    JSL coop_load          ; was PLY : BRL $0F1B (4 bytes)
+org $C01395
+    JML coop_load          ; was PLY : BRL $C00F1A (4 bytes). JML, not JSL: the original never returns here (BRL to PLD/PLP/RTS). A JSL would leave a 3-byte return on the stack and hang after coop_load's JML $C00F1A.
 
 org $FEE000
 coop_save:                 ; A8 X16, X = slot+$89 (last of the 10 P1 bytes just written)
@@ -2007,11 +2019,11 @@ coop_load:                 ; A8 X16, X = slot+$89 (just loaded P1 $10BF)
     INX
     LDA.l $300000,x : CMP.b #$32 : BNE .def
     INX
-    LDA.l $300000,x : STA.l !CO_P2+1 : INX
-    LDA.l $300000,x : STA.l !CO_P2+2 : INX
-    LDA.l $300000,x : STA.l !CO_P2   : INX
-    LDA.l $300000,x : STA.l !CO_HERO
-    REP #$20 : LDA #$5AA5 : STA.l !CO_SIG : SEP #$20
+    LDA.l $300000,x : STA.l !CO_P2+1 : STA.l !CB_P2+1 : INX
+    LDA.l $300000,x : STA.l !CO_P2+2 : STA.l !CB_P2+2 : INX
+    LDA.l $300000,x : STA.l !CO_P2   : STA.l !CB_P2   : INX
+    LDA.l $300000,x : STA.l !CO_HERO : STA.l !CB_HERO
+    REP #$20 : LDA #$5AA5 : STA.l !CO_SIG : STA.l !CB_SIG : SEP #$20
     BRA .d
 .def:
     LDA $10B7 : STA.l !CO_P2 : STA.l !CO_P2+1
@@ -2019,5 +2031,5 @@ coop_load:                 ; A8 X16, X = slot+$89 (just loaded P1 $10BF)
     LDA #$00 : STA.l !CO_HERO
 .d: PLP
     PLY
-    JML $C00F1B
+    JML $C00F1A
 assert pc() <= $FEE200
