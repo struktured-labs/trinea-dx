@@ -17,8 +17,14 @@
 !CO_TURN = $7F80F2   ; 2 = P2's shop turn (only read when the flag is on)
 !CO_P2   = $7F80F3   ; P2 life, max life, special uses (mirror of $10B6-$10B8)
 !CO_SIG  = $7F80F6   ; word: $5AA5 = P2 stats initialised
-!CB_FLAG = $7E1D40   ; backup copy, same layout
+!CO_DOWN = $7F80F8   ; word: P2 downed ticks left (0 = up). Lives here, not $7FFxxx: ending/shop
+                     ; scene loads wipe $7FF000-$7FFFFF (tilemap scratch). $7F80F0-FF is also a
+                     ; tilemap buffer wiped by some scene loaders; !CB_* restores it.
+!CO_HERO = $7F80FA   ; P2's hero 1-3 once spawned (0 = not yet / auto)
+!CB_FLAG = $7E1D40   ; backup copy, same 16-byte layout (F0-FF <-> 1D40-1D4F)
 !CB_SIG  = $7E1D46
+!CB_DOWN = $7E1D48
+!CB_HERO = $7E1D4A
 !C0RTL   = $7E6C     ; C0:7E6D is an RTL (minus 1 for the RTS trick)
 
 macro c0(addr)        ; call a bank-C0 RTS routine from bank FE
@@ -44,6 +50,8 @@ coop_shop:             ; A8 X16, display on at brightness 0, NMI on
 +
     LDA #$01 : STA.l !CO_TURN
     JSR p2_init                      ; snapshot before P1 can buy anything
+    REP #$20 : LDA #$0000 : STA.l !CO_DOWN : SEP #$20   ; shop / Lisa rescue: P2 comes back up
+    LDA.l !CO_P2+1 : STA.l !CO_P2
     JSR label_tiles
     LDX #$0000 : JSR label_map      ; "PLAYER 1"
     %c0($C04601)
@@ -137,12 +145,12 @@ coop_sync:             ; any size in, A/X/Y and P preserved (D/DB not used)
     LDA.l !CO_FLAG : CMP #$02C0 : BNE .p0
     LDA.l !CO_SIG : CMP #$5AA5 : BNE .p0
     LDA.l !CB_FLAG : CMP #$02C0 : BNE .x       ; backup taken over by the game: leave it alone
-    LDX #$0006
+    LDX #$000E
 -   LDA.l !CO_FLAG,x : STA.l !CB_FLAG,x : DEX : DEX : BPL -
     BRA .x
 .p0:                   ; primary lost (or new): rebuild it from an intact backup
     LDA.l !CB_FLAG : CMP #$02C0 : BNE .x
-    LDX #$0006
+    LDX #$000E
 -   LDA.l !CB_FLAG,x : STA.l !CO_FLAG,x : DEX : DEX : BPL -
 .x: PLX : PLA : PLP
     RTS
@@ -263,7 +271,7 @@ coop_lbl:
 !P2FT   = $7FF170     ; P2's frame table (CE: offset, from CE:(h-1)*4)
 !P2AL   = $7FF172     ; P2's anim list (CE:(h-1)*4+2)
 !P2HO   = $7FF174     ; (h-1): index into the per-hero tables
-!DOWN   = $7FF176     ; P2 downed: ticks left until auto-revive (0 = up)
+!DOWN   = !CO_DOWN    ; alias: persistent (was $7FF176, wiped on scene loads)
 !DOWNT  = 300         ; ~20 s at the normal 4-frame tick
 !REVR   = $0018       ; P1 within 24 px (both axes) of downed P2 revives it
 !P1LX   = $7FF180     ; P1 x/y at the previous co-op tick (room-change detection)
@@ -333,7 +341,8 @@ p2_cand:
 +   JSR coop_sync
     REP #$20
     LDA.l !CO_FLAG : CMP #$02C0 : BNE p2_no
-    LDA.l !CO_SIG : CMP #$5AA5 : BEQ p2_field
+    LDA.l !CO_SIG : CMP #$5AA5 : BNE p2_no
+    BRL p2_field
 p2_no:
     SEP #$20
     JML !C0SPIN
@@ -348,14 +357,15 @@ p2_join2:               ; pad 2 pressed Start on the field with co-op off: turn 
     CMP #$8453 : BEQ +
     BRL p2_no
 +   SEP #$20
-    LDA $10B7 : STA.l !CO_P2 : STA.l !CO_P2+1     ; full life
+    REP #$20 : LDA.l !CO_SIG : CMP #$5AA5 : SEP #$20 : BEQ +  ; keep saved P2 stats
+    LDA $10B7 : STA.l !CO_P2 : STA.l !CO_P2+1     ; first join: P2 starts from P1's stats
     LDA $10B8 : STA.l !CO_P2+2
-    LDA #$00 : STA.l !CO_TURN
++   LDA #$00 : STA.l !CO_TURN
     REP #$20
     LDA #$02C0 : STA.l !CO_FLAG
     LDA #$5AA5 : STA.l !CO_SIG
     LDA #$0000 : STA.l !P2SIG : STA.l !DOWN       ; spawn next to P1
-    LDX #$0006
+    LDX #$000E
 -   LDA.l !CO_FLAG,x : STA.l !CB_FLAG,x : DEX : DEX : BPL -
     BRL p2_cand
 p2_field:
@@ -404,7 +414,7 @@ p2_field:
     REP #$20
     LDA #$0000 : STA.l !P2SIG   ; respawn next to P1 when the hero reappears
     STA.l !HPMK : STA.l !HPMK+2 : STA.l !HPMK+4 : STA.l !HPMK+6   ; new room: rescan enemy slots
-    STA.l !DOWN                 ; downed P2 comes back up after a room change / rescue cutscene
+                     ; DOWN is kept: a downed P2 stays down across room changes / cutscenes
 .done:
     REP #$30
     PLD
@@ -439,6 +449,8 @@ p2_spawn:              ; A16 X16
 p2_hero:               ; A16 X16: resolve P2's hero and its CE tables
     LDA.l !P2HSEL : AND #$00FF : BNE +
     LDA.l coop_p2hero : AND #$00FF
+    BNE +
+    LDA.l !CO_HERO : AND #$00FF          ; saved hero (SRAM / previous spawn)
 +   CMP #$0004 : BCS .auto
     CMP #$0000 : BEQ .auto
     STA !T+$00
@@ -449,6 +461,7 @@ p2_hero:               ; A16 X16: resolve P2's hero and its CE tables
 +   INC
 .got:
     STA.l !P2HERO
+    SEP #$20 : STA.l !CO_HERO : REP #$20
     DEC : STA.l !P2HO
     ASL #2 : TAX
     LDA.l $CE0000,x : STA.l !P2FT
@@ -515,7 +528,7 @@ p2_tick:
     LDA $0817 : SEC : SBC.l !P1LY : BPL + : EOR #$FFFF : INC
 +   CMP #$0030 : BCC .nojump
 .jump:
-    LDA #$0000 : STA.l !P2SIG : STA.l !DOWN
+    LDA #$0000 : STA.l !P2SIG                 ; regroup on P1; keep DOWN (stays downed)
     STA.l !HPMK : STA.l !HPMK+2 : STA.l !HPMK+4 : STA.l !HPMK+6
 .nojump:
     LDA $0815 : STA.l !P1LX
@@ -1945,3 +1958,55 @@ coop_cm_d: db 0, 0, 0, 0, 1, 1, 1, 0, 0, 0,0,0,0,0,0,0
 coop_cm_r: db 0, 0, 1, 1, 1, 0, 0, 0, 0, 0,0,0,0,0,0,0
 coop_cm_l: db 0, 0, 0, 0, 0, 0, 1, 1, 1, 0,0,0,0,0,0,0
 assert pc() <= $FEE800
+
+; =============================================================================================
+; P2 stats in the game save. Each slot is $100 bytes at $30:6000/6100/6200:
+;   +$00..1F signature (C0:12E4), +$20..7F = $0F80 progress, +$80..89 P1 stats.
+; +$8A..8F is unused by the original and by v1.2.2: we store
+;   $8A-8B "C2", $8C max life, $8D specials, $8E current life, $8F hero.
+; Old / v1.2.2 saves have no "C2" signature: load uses P2 defaults (P1's max/specials).
+; Saving without P2 ever initialised leaves those six bytes untouched.
+; =============================================================================================
+org $C012CE
+    JSL coop_save          ; was INX : REP #$20 : PLX (4 bytes)
+org $C01396
+    JSL coop_load          ; was PLY : BRL $0F1B (4 bytes)
+
+org $FEE000
+coop_save:                 ; A8 X16, X = slot+$89 (last of the 10 P1 bytes just written)
+    INX
+    PHP
+    REP #$20
+    LDA.l !CO_SIG : CMP #$5AA5 : SEP #$20 : BNE .x
+    LDA.b #$43 : STA.l $300000,x : INX     ; 'C'
+    LDA.b #$32 : STA.l $300000,x : INX     ; '2'
+    LDA.l !CO_P2+1 : STA.l $300000,x : INX
+    LDA.l !CO_P2+2 : STA.l $300000,x : INX
+    LDA.l !CO_P2   : STA.l $300000,x : INX
+    LDA.l !CO_HERO : STA.l $300000,x
+.x: PLP
+    REP #$20
+    PLX
+    RTL
+
+coop_load:                 ; A8 X16, X = slot+$89 (just loaded P1 $10BF)
+    PHP
+    INX
+    LDA.l $300000,x : CMP.b #$43 : BNE .def
+    INX
+    LDA.l $300000,x : CMP.b #$32 : BNE .def
+    INX
+    LDA.l $300000,x : STA.l !CO_P2+1 : INX
+    LDA.l $300000,x : STA.l !CO_P2+2 : INX
+    LDA.l $300000,x : STA.l !CO_P2   : INX
+    LDA.l $300000,x : STA.l !CO_HERO
+    REP #$20 : LDA #$5AA5 : STA.l !CO_SIG : SEP #$20
+    BRA .d
+.def:
+    LDA $10B7 : STA.l !CO_P2 : STA.l !CO_P2+1
+    LDA $10B8 : STA.l !CO_P2+2
+    LDA #$00 : STA.l !CO_HERO
+.d: PLP
+    PLY
+    JML $C00F1B
+assert pc() <= $FEE200
