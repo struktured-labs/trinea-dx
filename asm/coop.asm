@@ -558,8 +558,8 @@ p2_palscan:            ; A8 X16 -> !PUSED, !PIDLE updated
 -   TXA : AND #$0C : BNE +
     LDA $2200,y : STA.l !PHI : INY      ; next 4 entries' high bits
 +   LDA.l !PHI : LSR : PHP : LSR : STA.l !PHI : PLP
-    BCC +                               ; x bit 8 set: x 256..495 is off screen
-    LDA $2000,x : CMP #$F0 : BCC ++
+    BCC +                               ; x bit 8 set: x 256..496 is off screen (unused entries sit at 496);
+    LDA $2000,x : CMP #$F1 : BCC ++     ; 497+ wraps into column 0 for 16-px sprites
 +   LDA $2001,x : CMP #$E0 : BCS ++
     LDA $2003,x : LSR : BCC +           ; P2's own tiles ($188-$18E, $16C/$16E; $166/$168 shadow) don't count:
     LDA $2002,x : CMP #$88 : BCC +++    ; stale copies of last tick's P2 linger past the game's entries
@@ -592,7 +592,8 @@ p2_palmgr:             ; A16 X16, DB=$7E, D=$1400
     REP #$20 : AND #$00FF : TAX : SEP #$20
     LDA $1DEF,x : CMP.l !P2TRK : BNE .pick         ; the game loaded its own palette there: it's the game's now
     LDA.l !PUSED : AND.l p2_bit,x : BNE .give      ; a game sprite uses this palette this tick
-    LDA.l !P2TRK : BEQ + : LDA $0950 : BNE .give   ; borrowed, and a boss is up (draws after this hook): hand back
+    LDA.l !P2TRK : BEQ + : LDA $0950 : BEQ +       ; borrowed enemy slot while a C8 boss is up (it draws after
+    CPX #$0005 : BCS .give                          ; this hook, so its use can't be seen): hand back
 +
     LDA.l !PREF : INC : BNE + : LDA #$80
 +   STA.l !PREF                                     ; 1..255 after (re)spawn, then 128..255 round and round
@@ -614,11 +615,12 @@ p2_palmgr:             ; A16 X16, DB=$7E, D=$1400
     LDA.l !PUSED : AND.l p2_bit,x : BEQ .take
 +   INY : BRA -
 .borrow:
-    LDA.l !PCOOL : ORA $0950 : BNE .none            ; C8 bosses (C0:797E) draw after this hook: can't see their use
+    LDA.l !PCOOL : BNE .none
     LDY #$0000
 -   TYX : LDA.l p2_ordb,x : BMI .none
     REP #$20 : AND #$00FF : TAX : SEP #$20
-    LDA $1DEF,x : BEQ +
+    CPX #$0005 : BCC ++ : LDA $0950 : BNE +         ; C8 bosses (C0:797E) draw after this hook: their enemy slots
+++  LDA $1DEF,x : BEQ +                             ; are off limits (hero-effect slots 1/2 are still seen)
     LDA.l !PIDLE,x : CMP #$08 : BCS .take
 +   INY : BRA -
 .none:
