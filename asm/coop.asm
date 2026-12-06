@@ -267,7 +267,8 @@ coop_lbl:
 !INS   = $7FF134      ; OAM insert offset for p2_put ($FFFF = append)
 !ATK   = $7FF136      ; P2 swing frames left
 !PPAD  = $7FF138      ; P2 pad byte last tick (edge detect)
-!INV   = $7FF13A      ; P2 invulnerability ticks
+!INV   = $7FF13A      ; P2 invulnerability ticks (gameplay; duration unchanged by blink)
+!P2BLK = $7FF184      ; visual hit-blink window (16 ticks; hide on 5 and 1, like P1's two isolated frames)
 !P2HSEL = $7FF13C     ; RAM override of P2's hero (1 Hornisse, 2 Sara, 3 Ryo; 0 = use the ROM param)
 !P2HERO = $7FF13E     ; P2's hero in use (resolved at spawn, never equal to P1's $1430)
 !P2FT   = $7FF170     ; P2's frame table (CE: offset, from CE:(h-1)*4)
@@ -378,9 +379,33 @@ p2_join2:               ; pad 2 pressed Start on the field with co-op off: turn 
     BRL p2_cand
 p2_field:
     SEP #$20
-    LDA $0084 : BNE +  ; NMI already took this frame (tiny race): just leave
-    JML !C0SPIN
-+   STZ $0084          ; hold the frame back until P2 is in the OAM buffer
+    LDA $0084 : BNE .hold
+    ; NMI already presented this frame (tiny race). Still run P2 gameplay so a
+    ; longer p2_draw (visible during DMA wait / short hit-blink) cannot drop a
+    ; movement or combat tick. Skip OAM and $0084 — too late to hold this frame.
+    REP #$30
+    PHB
+    PHD
+    LDA #$1400
+    TCD
+    SEP #$20
+    LDA #$7E
+    PHA
+    PLB
+    JSR p2_tick
+    JSR p2_combat
+    JSR p2_cam
+    JSR p2_hpscale
+    JSR p2_boss
+    JSR p2_bhurt
+    REP #$30
+    PLD
+    PLB
+    SEP #$20
+    LDA #$32 : STA $0084   ; wait for the next NMI so the field loop does not
+    JML !C0SPIN            ; tight-spin without auto-joypad (A must be 8-bit)
+.hold:
+    STZ $0084          ; hold the frame back until P2 is in the OAM buffer
 .on:
     REP #$30
     PHB
@@ -636,6 +661,7 @@ p2_downed:             ; A16 X16. C=1 still down, C=0 revived now (half life, 2 
 +   STA.l !CO_P2
     REP #$20
     LDA #$0078 : STA.l !INV
+    LDA #$0010 : STA.l !P2BLK
     CLC
     RTS
 .still:
@@ -736,6 +762,7 @@ p2_combat:
     REP #$20
     LDA.w #!SPDLY : STA.l !SPT
     LDA.w #!SPDLY+30 : STA.l !INV
+    LDA #$0010 : STA.l !P2BLK
 .sp8:
     REP #$20
 .spx:
@@ -872,6 +899,7 @@ p2_ouch:               ; A = damage
     REP #$30
     STA !T+$00
     LDA #$003C : STA.l !INV
+    LDA #$0010 : STA.l !P2BLK
     SEP #$20
     LDA.l !CO_P2 : SEC : SBC !T+$00 : BEQ .dead : BCC .dead
     STA.l !CO_P2
@@ -905,10 +933,18 @@ p2_draw:
     LDA #$0000 : STA.l !P2DRT
 .nodma:
     REP #$30
-    LDA.l !P2DRT : BEQ + : RTS        ; frame not uploaded yet: don't show stale tiles
-+   LDA.l !INV : AND #$0004 : BEQ + : RTS   ; hit blink
+    ; Keep drawing the last uploaded tiles while a new frame waits in the DMA
+    ; queue (!P2DRT). Hiding here made P2 vanish for 1-3 frames on every facing
+    ; or anim change.
+    LDA.l !P2BLK : BEQ +              ; two isolated hides, 4 frames apart,
+    DEC : STA.l !P2BLK                ; at 11 and 15 ticks after i-frames
+    CMP #$0005 : BEQ .blink           ; (same feel as vanilla P1). !INV itself
+    CMP #$0001 : BEQ .blink           ; is not used for visibility.
 +   LDA.l !DOWN : AND #$0002 : BEQ + : RTS  ; downed blink
-+
++   BRA .show
+.blink:
+    RTS
+.show:
     LDA.l !P2X : SEC : SBC $0069 : CLC : ADC.l !P2DX : STA !S+$F0   ; screen x
     LDA.l !P2Y : SEC : SBC $0067 : CLC : ADC.l !P2DY : STA !S+$F2   ; screen y
     SEP #$20
