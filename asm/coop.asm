@@ -237,7 +237,7 @@ coop_lbl:
 ; Co-op Milestone 1: player 2 on the field (movement, drawing, leash, HP readout). Flag-gated.
 ; Hook: C0:90D5 (per-tick sprite build: 92B9 clear -> 90E5 hero object -> BD27 sprite list)
 ;   JSR $BD27 / SEP #$20  ->  JSL p2_field / NOP.   Flag off: BD27 is called and nothing else.
-; P2 = same hero, palette $8C in a free OBJ palette (7/6/5, tracker $1DEF+p == 0), else P1's palette 4.
+; P2 = its own hero palette in an OBJ palette of its own (p2_palmgr: free, else an idle loaded one handed back on use).
 ; Frames: hero animation tables (CE:), DMA'd through NMI queue slots 1-3 into tiles
 ;   $188/$18A/$18C/$18E/$16C/$16E (proven unreferenced in 21 states x 6000 random-input frames).
 ; State: 7F:8010-802F (never written by the game in any tested state; wiped by stage loads -> respawn).
@@ -253,7 +253,14 @@ coop_lbl:
 !P2DX  = $7FF11C
 !P2DY  = $7FF11E
 !P2SIG = $7FF120      ; $A55A = spawned
-!P2PAL = $7FF122      ; OBJ palette in use (4..7)
+!P2PAL = $7FF122      ; OBJ palette in use (0..7; 4 = sharing P1's, only while no slot can be had)
+!P2TRK = $7FF100      ; tracker byte the game expects at P2's slot ($1DEF+p: 0 = free, else the game's palette id+1 we borrow)
+!PCOOL = $7FF101      ; ticks before P2 may borrow a loaded slot again (after handing one back)
+!P2PID = $7FF102      ; P2's palette id now in its slot
+!PREF  = $7FF104      ; tick counter for the periodic palette re-check
+!PUSED = $7FF105      ; OBJ palettes used by the game's sprites this tick (bit p)
+!PHI   = $7FF106      ; scratch: OAM high-table bits being walked
+!PIDLE = $7FF108      ; 8 bytes: ticks each OBJ palette has gone unused by the game's sprites (cap 255)
 !P2SRC = $7FF124      ; 24-bit frame source
 !P2DRT = $7FF128      ; frame DMA pending
 !P2T0  = $7FF12A      ; scratch
@@ -442,6 +449,7 @@ p2_field:
 .left:
     BRA .done
 .hide:                     ; hero not drawn: hit blink (short) or room change/cutscene (long)
+    REP #$20 : JSR p2_palguard : SEP #$20
     LDA.l !P2HID : INC : STA.l !P2HID
     CMP #$10 : BCC .done
     REP #$20
@@ -479,7 +487,13 @@ p2_spawn:              ; A16 X16
 .dn:
     SEP #$20 : LDA #$01 : STA.l !TRARM : REP #$20   ; just regrouped while down: don't instant-revive
 +   JSR p2_hero
-    JSR p2_palpick
+    JSR p2_palrel                 ; palette: re-picked by p2_palmgr this same tick
+    SEP #$20
+    LDA #$04 : STA.l !P2PAL
+    LDA #$00 : STA.l !PCOOL : STA.l !PREF
+    LDX #$0007
+-   STA.l !PIDLE,x : DEX : BPL -
+    REP #$20
     RTS
 
 p2_hero:               ; A16 X16: resolve P2's hero and its CE tables
@@ -504,33 +518,139 @@ p2_hero:               ; A16 X16: resolve P2's hero and its CE tables
     LDA.l $CE0002,x : STA.l !P2AL
     RTS
 
-p2_palpick:            ; choose a free OBJ palette 7,6,5 and load $8C into it
+; P2's OBJ palette. The game has no palette allocator: room data names the enemy slots (C1:63EC via $1DFF+p),
+; hero effects use 0/1/3 (C1:5AA7; Sara also 2), the loader C0:8EC5 records (id+1) in $1DEF+p. Every tick:
+; - note which OBJ palettes the game's sprites use this tick (OAM buffer, before P2 is drawn);
+; - P2 keeps its slot while the game neither loads another palette there ($1DEF+p changed) nor draws with it;
+;   if a game sprite needs it, the game's palette is put back first (same NMI, before that OAM is shown);
+; - otherwise pick: free slot 7,6,5,3,2,1,0 (tracker 0, unused) -> loaded slot unused for 16+ ticks
+; (7,6,5 only, and not while a C8 boss runs ($0950): its sprites are added after this hook; the game's tracker byte is kept so it never reloads its own) -> P1's palette 4 for now;
+; - reloaded (id recomputed: Hornisse's armour) 6, 20 and 48 ticks after a spawn, then every 128 ticks: some
+;   CGRAM writes (room fade-ins) don't go through the tracker.
+p2_palguard:           ; hero not drawn this tick (blink / cutscene): p2_tick doesn't run, but the game's
+    LDA.l !P2SIG : CMP #$A55A : BNE +   ; sprites may still want the slot P2 holds: scan and hand it back
+    JSR p2_palscan
+    LDA.l !P2PAL : CMP #$04 : BEQ +
+    REP #$20 : AND #$00FF : TAX : SEP #$20
+    LDA $1DEF,x : CMP.l !P2TRK : BNE ++
+    LDA.l !PUSED : AND.l p2_bit,x : BEQ +
+    JSR p2_palgive
+++  LDA #$04 : STA.l !P2PAL
++   REP #$30
+    RTS
+
+p2_palrel:             ; A16 X16: P2 leaves / respawns: hand a borrowed slot back (game's palette reloaded)
     SEP #$20
-    LDX #$0007
--   LDA $1DEF,x
-    BEQ .got
-    DEX
-    CPX #$0004
-    BNE -
-    LDA #$04 : STA.l !P2PAL       ; none free: share P1's palette
+    LDA.l !P2PAL : CMP #$04 : BEQ + : CMP #$08 : BCS +   ; 4 = sharing; >7 = never set (power-on RAM)
+    LDA.l !P2TRK : BEQ +
+    LDA.l !P2PAL : REP #$20 : AND #$00FF : TAX : SEP #$20
+    LDA $1DEF,x : CMP.l !P2TRK : BNE +              ; the game has reloaded it itself
+    JSR p2_palgive
++   LDA #$04 : STA.l !P2PAL
     REP #$20
     RTS
-.got:
+
+p2_palscan:            ; A8 X16 -> !PUSED, !PIDLE updated
+    SEP #$20
+    LDA #$00 : STA.l !PUSED
+    LDX #$0000             ; all 128 entries, visible ones only (unused entries sit at x=256 via the high table,
+    TXY                    ; often with stale attrs, e.g. P2's own from the last tick)
+-   TXA : AND #$0C : BNE +
+    LDA $2200,y : STA.l !PHI : INY      ; next 4 entries' high bits
++   LDA.l !PHI : LSR : PHP : LSR : STA.l !PHI : PLP
+    BCC +                               ; x bit 8 set: x 256..495 is off screen
+    LDA $2000,x : CMP #$F0 : BCC ++
++   LDA $2001,x : CMP #$E0 : BCS ++
+    LDA $2003,x : LSR : BCC +           ; P2's own tiles ($188-$18E, $16C/$16E; $166/$168 shadow) don't count:
+    LDA $2002,x : CMP #$88 : BCC +++    ; stale copies of last tick's P2 linger past the game's entries
+    CMP #$90 : BCC ++ : BRA +
++++ CMP #$66 : BEQ ++ : CMP #$68 : BEQ ++ : CMP #$6C : BEQ ++ : CMP #$6E : BEQ ++
++   LDA $2003,x : LSR : AND #$07
+    PHX : REP #$20 : AND #$0007 : TAX : SEP #$20 : LDA.l p2_bit,x : PLX
+    ORA.l !PUSED : STA.l !PUSED
+++  INX #4 : CPX #$0200 : BCC -
+    LDX #$0007
+-   LDA.l !PUSED : AND.l p2_bit,x : BEQ +
+    LDA #$00 : BRA ++
++   LDA.l !PIDLE,x : INC : BNE ++ : DEC
+++  STA.l !PIDLE,x
+    DEX : BPL -
+    RTS
+
+p2_palgive:            ; A8, X = P2's slot, which a game sprite needs: put the game's palette back (if it had one)
+    LDA #$18 : STA.l !PCOOL
+    LDA.l !P2TRK : BEQ +                            ; was free: nothing of the game's to put back
+    REP #$20 : AND #$00FF : DEC : STA.l !P2PID
+    JSR p2_palload                                  ; the game's own palette back (tracker = P2TRK again)
++   SEP #$20
+    RTS
+
+p2_palmgr:             ; A16 X16, DB=$7E, D=$1400
+    JSR p2_palscan
+    LDA.l !PCOOL : BEQ + : DEC : STA.l !PCOOL
++   LDA.l !P2PAL : CMP #$04 : BEQ .pick
+    REP #$20 : AND #$00FF : TAX : SEP #$20
+    LDA $1DEF,x : CMP.l !P2TRK : BNE .pick         ; the game loaded its own palette there: it's the game's now
+    LDA.l !PUSED : AND.l p2_bit,x : BNE .give      ; a game sprite uses this palette this tick
+    LDA.l !P2TRK : BEQ + : LDA $0950 : BNE .give   ; borrowed, and a boss is up (draws after this hook): hand back
++
+    LDA.l !PREF : INC : BNE + : LDA #$80
++   STA.l !PREF                                     ; 1..255 after (re)spawn, then 128..255 round and round
+    CMP #$06 : BEQ .rel : CMP #$14 : BEQ .rel : CMP #$30 : BEQ .rel : CMP #$FF : BNE .keep
+.rel:                  ; reload: room fade-ins and other CGRAM writes the tracker doesn't record (a room's
+    REP #$20 : JSR p2_palid                         ; fade-in left a free slot at all zeros) would leave P2 wrong
+    STA.l !P2PID : JSR p2_palload                  ; X = slot
+.keep:
+    REP #$20
+    RTS
+.give:
+    JSR p2_palgive
+.pick:
+    LDA #$04 : STA.l !P2PAL
+    LDY #$0000
+-   TYX : LDA.l p2_ordf,x : BMI .borrow
+    REP #$20 : AND #$00FF : TAX : SEP #$20
+    LDA $1DEF,x : BNE +
+    LDA.l !PUSED : AND.l p2_bit,x : BEQ .take
++   INY : BRA -
+.borrow:
+    LDA.l !PCOOL : ORA $0950 : BNE .none            ; C8 bosses (C0:797E) draw after this hook: can't see their use
+    LDY #$0000
+-   TYX : LDA.l p2_ordb,x : BMI .none
+    REP #$20 : AND #$00FF : TAX : SEP #$20
+    LDA $1DEF,x : BEQ +
+    LDA.l !PIDLE,x : CMP #$08 : BCS .take
++   INY : BRA -
+.none:
+    REP #$20
+    RTS
+.take:                 ; A8, X = slot
+    LDA $1DEF,x : STA.l !P2TRK
     TXA : STA.l !P2PAL
-    ASL #4 : ORA #$80 : STA $28   ; CGADD = 128 + 16p
-    REP #$20                      ; the hero's own OBJ palette, as C0:9048 picks it for P1
+    REP #$20 : JSR p2_palid : STA.l !P2PID
+    JSR p2_palload
+    REP #$20
+    RTS
+
+p2_palid:              ; A16 X16 -> A16 = P2's hero palette id (as C0:9048 picks it for P1). Keeps X.
+    PHX
     LDA.l !P2HERO : AND #$00FF : CMP #$0001 : BNE .tab
     PHB : PEA $0000 : PLB : PLB
     %c0($C0907B)                  ; Hornisse: armour-dependent ($90/$92/.../$BF)
     PLB
-    BRA .pal
+    PLX
+    RTS
 .tab:
     ASL : TAX : LDA.l $C090C7,x   ; Sara $8D, Ryo $93
-.pal:
-    SEP #$20
-    STA $29
-    LDX #$0020 : STX $2B
+    PLX
+    RTS
+
+p2_palload:            ; X16 = OBJ palette 0..7, !P2PID = palette id; loads it, then writes !P2TRK back into
+    SEP #$20           ; the tracker (the loader sets id+1 there). Keeps X. Returns A8.
     PHX
+    TXA : ASL #4 : ORA #$80 : STA $28   ; CGADD = 128 + 16p
+    LDA.l !P2PID : STA $29
+    LDX #$0020 : STX $2B
     LDA $01CC : AND #$80 : BNE .blank
     PHB : LDA #$00 : PHA : PLB
     LDA #$35
@@ -544,10 +664,12 @@ p2_palpick:            ; choose a free OBJ palette 7,6,5 and load $8C into it
 .done:
     PLX
     SEP #$20
-    LDA.l !P2PAL : REP #$20 : AND #$00FF : TAX : SEP #$20
-    LDA #$00 : STA $1DEF,x        ; leave the slot marked free for the game; we watch it
-    REP #$20
+    LDA.l !P2TRK : STA $1DEF,x
     RTS
+
+p2_bit:  db $01,$02,$04,$08,$10,$20,$40,$80
+p2_ordf: db 7,6,5,3,2,1,0,$FF
+p2_ordb: db 7,6,5,2,1,$FF      ; enemy slots first (OBJ colour math only applies to 4-7), then the idle hero-effect slots
 
 ; ---- per tick: movement, collision, leash, animation ---------------------------------------
 p2_tick:
@@ -555,7 +677,8 @@ p2_tick:
     LDA.l $00421A : XBA : AND #$0030 : CMP #$0030 : BNE +   ; pad 2 Select+Start: P2 leaves (co-op off until Start again)
     LDA.l !CB_FLAG : CMP #$02C0 : BNE ++         ; the backup only if it's still ours (the field reuses $1D40)
     LDA #$0000 : STA.l !CB_FLAG
-++  LDA #$0000 : STA.l !CO_FLAG : STA.l !P2SIG : STA.l !DOWN
+++  JSR p2_palrel                 ; a borrowed palette slot goes back to the game
+    LDA #$0000 : STA.l !CO_FLAG : STA.l !P2SIG : STA.l !DOWN
     PLA                            ; drop p2_tick's return: skip combat/draw this frame
     BRL p2_field_left
 +
@@ -571,12 +694,8 @@ p2_tick:
     LDA $0817 : STA.l !P1LY
     LDA.l !P2SIG : CMP #$A55A : BEQ +
     JSR p2_spawn
-+   SEP #$20               ; palette stolen by the game? pick again
-    LDA.l !P2PAL : CMP #$04 : BEQ +
-    REP #$20 : AND #$00FF : TAX : SEP #$20
-    LDA $1DEF,x : BEQ +
-    JSR p2_palpick
-+   REP #$30
++   JSR p2_palmgr          ; P2's own palette: keep, hand back, or (re)pick, every tick
+    REP #$30
     LDA.l !DOWN : BEQ .up
     JSR p2_downed
     BCC .up                        ; revived this tick
@@ -955,7 +1074,7 @@ p2_draw:
     LDA !S+$F0 : CLC : ADC.l p2_ox,x : STA !S+$F6
     LDA !S+$F2 : CLC : ADC.l p2_oy,x : STA !S+$F8
     LDA.l p2_tile,x : STA !S+$FA
-    SEP #$20 : LDA !S+$F4 : CPY #$000C : BCC + : LDA #$29 : + : STA !S+$FB : REP #$20
+    SEP #$20 : LDA !S+$F4 : STA !S+$FB : REP #$20                    ; feet/shadow ($66/$68) too: P1's are in P1's own palette
     LDA #$0002 : STA !S+$FC                                         ; large
     JSR p2_put
     INY : INY
