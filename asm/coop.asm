@@ -342,7 +342,12 @@ p2_fw:                 ; A8. Stack: 90CF's caller return
     JML $C08D8B
 p2_join: BRL p2_join2
 p2_cand:
-    REP #$20
+    SEP #$20
+    LDA.l $7E14F0 : BEQ +                         ; title attract demo ($14F0 = DP $1400 + $F0, the game's demo flag): no co-op in
+    REP #$20 : LDA #$0000                          ; the demo, and none carries out of it (flag + backup cleared; saved P2 stats stay)
+    STA.l !CO_FLAG : STA.l !CB_FLAG : STA.l !P2SIG
+    BRL p2_no
++   REP #$20
     LDA 2,s            ; 90CF's caller (C0:800C jumps in from elsewhere; skip it)
     CMP #$80A5 : BEQ +
     CMP #$80D4 : BEQ +
@@ -357,7 +362,7 @@ p2_no:
     SEP #$20
     JML !C0SPIN
 p2_join2:               ; pad 2 pressed Start on the field with co-op off: turn co-op on, P2 = P1's stats
-    LDA $00F0 : BEQ + : BRL p2_no
+    LDA.l $7E14F0 : BEQ + : BRL p2_no             ; not in the attract demo (was LDA $00F0: wrong address, never set)
 +   LDA.l $00421B : AND #$20 : BEQ + : BRL p2_no      ; Select+Start is "leave": don't rejoin while it's held
 +                         ; not in the attract demo
     REP #$20
@@ -525,8 +530,8 @@ p2_hero:               ; A16 X16: resolve P2's hero and its CE tables
 ;   if a game sprite needs it, the game's palette is put back first (same NMI, before that OAM is shown);
 ; - otherwise pick: free slot 7,6,5,3,2,1,0 (tracker 0, unused) -> loaded slot unused for 16+ ticks
 ; (7,6,5 only, and not while a C8 boss runs ($0950): its sprites are added after this hook; the game's tracker byte is kept so it never reloads its own) -> P1's palette 4 for now;
-; - reloaded (id recomputed: Hornisse's armour) 6, 20 and 48 ticks after a spawn, then every 128 ticks: some
-;   CGRAM writes (room fade-ins) don't go through the tracker.
+; - reloaded (id recomputed: Hornisse's armour) 6 ticks after a spawn, then every 8 ticks: some CGRAM writes (room
+;   fade-ins, Sara's special-attack flash) don't go through the tracker and leave the slot black or junk.
 p2_palguard:           ; hero not drawn this tick (blink / cutscene): p2_tick doesn't run, but the game's
     LDA.l !P2SIG : CMP #$A55A : BNE +   ; sprites may still want the slot P2 holds: scan and hand it back
     JSR p2_palscan
@@ -597,7 +602,7 @@ p2_palmgr:             ; A16 X16, DB=$7E, D=$1400
 +
     LDA.l !PREF : INC : BNE + : LDA #$80
 +   STA.l !PREF                                     ; 1..255 after (re)spawn, then 128..255 round and round
-    CMP #$06 : BEQ .rel : CMP #$14 : BEQ .rel : CMP #$30 : BEQ .rel : CMP #$FF : BNE .keep
+    CMP #$06 : BEQ .rel : AND #$07 : BNE .keep       ; 6 ticks after a spawn, then every 8 ticks (~32 frames)
 .rel:                  ; reload: room fade-ins and other CGRAM writes the tracker doesn't record (a room's
     REP #$20 : JSR p2_palid                         ; fade-in left a free slot at all zeros) would leave P2 wrong
     STA.l !P2PID : JSR p2_palload                  ; X = slot
@@ -651,6 +656,8 @@ p2_palload:            ; X16 = OBJ palette 0..7, !P2PID = palette id; loads it, 
     SEP #$20           ; the tracker (the loader sets id+1 there). Keeps X. Returns A8.
     PHX
     TXA : ASL #4 : ORA #$80 : STA $28   ; CGADD = 128 + 16p
+    LDA $2A : PHA                       ; C0:8EC5 reads $29 as a WORD (id*32+$D000): $2A must be 0 or the DMA reads
+    STZ $2A                             ; some other palette (the flash effect leaves junk there: P2's slot went wrong)
     LDA.l !P2PID : STA $29
     LDX #$0020 : STX $2B
     LDA $01CC : AND #$80 : BNE .blank
@@ -664,6 +671,7 @@ p2_palload:            ; X16 = OBJ palette 0..7, !P2PID = palette id; loads it, 
     %c0($C08EC5)
     PLB
 .done:
+    PLA : STA $2A
     PLX
     SEP #$20
     LDA.l !P2TRK : STA $1DEF,x
@@ -1061,7 +1069,8 @@ p2_draw:
     DEC : STA.l !P2BLK                ; at 11 and 15 ticks after i-frames
     CMP #$0005 : BEQ .blink           ; (same feel as vanilla P1). !INV itself
     CMP #$0001 : BEQ .blink           ; is not used for visibility.
-+   LDA.l !DOWN : AND #$0002 : BEQ + : RTS  ; downed blink
++   LDA.l !DOWN : BEQ +                           ; downed blink, off the NMI counter ($149A): !DOWN freezes in dialogue and a
+    LDA.l $7E149A : AND #$0008 : BEQ + : RTS      ; freeze on the 'off' phase left P2 invisible for the whole scene
 +   BRA .show
 .blink:
     RTS
