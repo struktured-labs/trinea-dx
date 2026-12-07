@@ -675,8 +675,8 @@ p2_palmgr:             ; A16 X16, DB=$7E, D=$1400
 +   REP #$20
     RTS
 p2_husable:            ; A8 -> C set: the palette HDMA can run (ours already, or channels 3/5/7 idle)
-    LDA.l !HMODE : BNE +
-    LDA.l $000831 : AND.l p2_hmask : BNE ++
+    LDA.l !HMODE : BEQ +++ : BPL +     ; $81 (watchdog off): check the game's bits like off
++++ LDA.l $000831 : AND.l p2_hmask : BNE ++
 +   SEC
     RTS
 ++  CLC
@@ -743,7 +743,7 @@ p2_hoff:               ; field loop context (D=$1400, DB=$7E), any size: HDMA of
     PHA
     LDA #$00 : STA.l !HMODE
     LDA.l p2_hmask : EOR #$FF : AND.l $000831 : STA.l $000831
-    PLA : CMP #$01 : BNE ++
+    PLA : AND #$7F : CMP #$01 : BNE ++
     JSR p2_hleave                     ; own slot: the game's palette back if it loaded one there meanwhile
 ++
     LDA.l !HWRAP : BEQ +
@@ -780,7 +780,7 @@ p2_hfix:               ; A8: reload !HWRAP-1's own palette (tracker kept), clear
 
 p2_hwd:                ; any context/size: watchdog, no table built for 20+ frames (menus, scenes off the field loop)
     PHP : SEP #$20
-    LDA.l !HMODE : BEQ +
+    LDA.l !HMODE : BEQ + : BMI +
     LDA.l $7E149A : SEC : SBC.l !HNMI : CMP #$14 : BCC +
     LDA.l !HWRAP : BEQ ++
     PHB : PHX : PHY : REP #$10
@@ -788,7 +788,10 @@ p2_hwd:                ; any context/size: watchdog, no table built for 20+ fram
     JSR p2_hclean                      ; the wrap slot's own colours back on lines 0-4, then off at the next check
     PLY : PLX : PLB
     BRA +
-++  LDA #$00 : STA.l !HMODE
+++  LDA.l !HMODE : CMP #$01 : BNE ++     ; own slot: $81 = off by the watchdog, the next build still sees it was
+    LDA #$81 : BRA +++                  ; on that slot (p2_hleave can't load from here: any context)
+++  LDA #$00
++++ STA.l !HMODE
     LDA.l p2_hmask : EOR #$FF : AND.l $000831 : STA.l $000831
 +   PLP
     RTS
@@ -836,11 +839,11 @@ p2_hregs:              ; A8 = mode; the table just built in buffer !HBUF goes li
 p2_hdma:               ; after p2_combat, before p2_draw. DB=$7E D=$1400; returns A16 X16
     PHB
     SEP #$20
-    LDA.l !HMODE : STA.l !HPM : LDA.l !HSLOT : STA.l !HPS   ; mode/slot before this build
+    LDA.l !HMODE : AND #$7F : STA.l !HPM : LDA.l !HSLOT : STA.l !HPS   ; mode/slot before this build
     LDA #$7F : PHA : PLB
     LDA.l !P2PAL : STA.l !PDRAW
-    LDA.l !HMODE : BNE +
-    LDA.l $000831 : AND.l p2_hmask : BEQ +
+    LDA.l !HMODE : BEQ ++ : BPL +
+++  LDA.l $000831 : AND.l p2_hmask : BEQ +
     BRL .done                         ; the game's own HDMA on 3/5/7: stay off (palmgr's periodic reload covers)
 +   LDA.l $7E149A : STA.l !HNMI
     REP #$10
