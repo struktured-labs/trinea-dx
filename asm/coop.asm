@@ -308,6 +308,28 @@ coop_lbl:
 !XSV  = $7FF1E0        ; 8 words: $0815 $0817 $0819 $081B $0821 $0823 $00A7 $0829   ($7FF1B4-$7FF1DF is left free:
 !XSTP = $7FF1F0        ; step of the probe being run                               the merge puts targeting vars there)
 !XST2 = $7FF1F2        ; pending second probe step (8 px stepper: 4 first, then 8), 0 = none
+; P2 palette HDMA (state + tables in $7FFC00-$7FFEFF: never touched by the game in 167 states x 400 f, except credits/endings
+; where co-op isn't drawn). Tables: 2 buffers $7FFC00 / $7FFD00, per buffer +$00 ch3 (mode 3 -> $2121,$2121,$2122,$2122:
+; address + colour a), +$60 ch5 / +$B0 ch7 (mode 2 -> $2122 x2: colours a+1, a+2).
+!HMODE  = $7FFEE0     ; 0 off, 1 own slot (P2's colours rewritten at the top of every frame), 2 shared band
+!HSLOT  = $7FFEE1     ; OBJ palette the HDMA writes
+!HBUF   = $7FFEE2     ; table buffer the next build goes to (0/1)
+!PDRAW  = $7FFEE3     ; OBJ palette P2 is drawn with (= !P2PAL, or the band slot)
+!HSY    = $7FFEE4     ; 16: P2's screen y (band top)
+!HBLK   = $7FFEE6     ; palettes used by game sprites near P2's rows
+!HB2    = $7FFEE7     ; scratch: high-table bits of the entry
+!HTMP   = $7FFEE8     ; 16 scratch
+!HTMP2  = $7FFEEA     ; 16 scratch
+!HNMI   = $7FFEEC     ; NMI counter at the last table build (watchdog)
+!HCNT   = $7FFEED     ; entry line count
+!HPHI   = $7FFEEE     ; high-table bits being walked
+!HY3    = $7FFEF0     ; 16: ch3 write pointer
+!HY5    = $7FFEF2     ; 16: ch5 write pointer (ch7 = +$50)
+!HADR   = $7FFEF4     ; CGRAM address of the group's first colour
+!HLC    = $7FFEF5     ; count of a group's 5th entry
+!HG     = $7FFEF6
+!HRX    = $7FFEF8     ; 16: ROM offset (C8:D000+) of the restore palette's colour 1
+!HPX    = $7FFEFA     ; 16: same for P2's palette
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
@@ -343,6 +365,7 @@ p2_fw:                 ; A8. Stack: 90CF's caller return
 p2_join: BRL p2_join2
 p2_cand:
     SEP #$20
+    JSR p2_hwd                                    ; P2 palette HDMA off when the field loop stopped building it
     LDA.l $7E14F0 : BEQ +                         ; title attract demo ($14F0 = DP $1400 + $F0, the game's demo flag): no co-op in
     REP #$20 : LDA #$0000                          ; the demo, and none carries out of it (flag + backup cleared; saved P2 stats stay)
     STA.l !CO_FLAG : STA.l !CB_FLAG : STA.l !P2SIG
@@ -442,6 +465,7 @@ p2_field:
 +   REP #$20 : TXA : STA.l !INS
     JSR p2_tick
     JSR p2_combat
+    JSR p2_hdma
     JSR p2_draw
     LDA #$0050 : STA.l !INS        ; HUD readout: entry 20, among the HUD sprites
     JSR p2_hud
@@ -454,7 +478,7 @@ p2_field:
 .left:
     BRA .done
 .hide:                     ; hero not drawn: hit blink (short) or room change/cutscene (long)
-    REP #$20 : JSR p2_palguard : SEP #$20
+    REP #$20 : JSR p2_palguard : JSR p2_hoff : SEP #$20
     LDA.l !P2HID : INC : STA.l !P2HID
     CMP #$10 : BCC .done
     REP #$20
@@ -583,6 +607,8 @@ p2_palscan:            ; A8 X16 -> !PUSED, !PIDLE updated
     RTS
 
 p2_palgive:            ; A8, X = P2's slot, which a game sprite needs: put the game's palette back (if it had one)
+    JSR p2_hoff                                     ; first stop the HDMA writing P2's colours there: the load below
+                                                    ; waits for an NMI, which also latches $420C from $0831
     LDA #$18 : STA.l !PCOOL
     LDA.l !P2TRK : BEQ +                            ; was free: nothing of the game's to put back
     REP #$20 : AND #$00FF : DEC : STA.l !P2PID
@@ -602,6 +628,8 @@ p2_palmgr:             ; A16 X16, DB=$7E, D=$1400
 +
     LDA.l !PREF : INC : BNE + : LDA #$80
 +   STA.l !PREF                                     ; 1..255 after (re)spawn, then 128..255 round and round
+    LDA.l !HMODE : CMP #$01 : BEQ .keep              ; P2's own slot is rewritten by HDMA every frame: no reload
+    LDA.l !PREF
     CMP #$06 : BEQ .rel : AND #$07 : BNE .keep       ; 6 ticks after a spawn, then every 8 ticks (~32 frames)
 .rel:                  ; reload: room fade-ins and other CGRAM writes the tracker doesn't record (a room's
     REP #$20 : JSR p2_palid                         ; fade-in left a free slot at all zeros) would leave P2 wrong
@@ -635,8 +663,16 @@ p2_palmgr:             ; A16 X16, DB=$7E, D=$1400
     LDA $1DEF,x : STA.l !P2TRK
     TXA : STA.l !P2PAL
     REP #$20 : JSR p2_palid : STA.l !P2PID
+    SEP #$20 : JSR p2_husable : BCS +               ; HDMA puts P2's colours in from the next frame: no NMI load
     JSR p2_palload
-    REP #$20
++   REP #$20
+    RTS
+p2_husable:            ; A8 -> C set: the palette HDMA can run (ours already, or channels 3/5/7 idle)
+    LDA.l !HMODE : BNE +
+    LDA.l $000831 : AND.l p2_hmask : BNE ++
++   SEC
+    RTS
+++  CLC
     RTS
 
 p2_palid:              ; A16 X16 -> A16 = P2's hero palette id (as C0:9048 picks it for P1). Keeps X.
@@ -681,6 +717,203 @@ p2_bit:  db $01,$02,$04,$08,$10,$20,$40,$80
 p2_ordf: db 7,6,5,3,2,1,0,$FF
 p2_ordb: db 7,6,5,2,1,$FF      ; enemy slots first (OBJ colour math only applies to 4-7), then the idle hero-effect slots
 
+; ---- P2 palette by HDMA --------------------------------------------------------------------------
+; The game's own HDMA uses channels 0/2 on the field ($0831 -> $420C each NMI, C0:043D); 3, 5 and 7 are never used for
+; DMA or HDMA there (credits only). Two uses, rebuilt every tick into the idle table buffer (the PPU reloads
+; $43x2/3 at the next frame start, the same frame the tick's OAM goes up):
+; - own slot (!P2PAL 0-7, not 4): P2's 15 colours are written on lines 0-4 of every frame, so CGRAM writes the tracker
+;   doesn't see (fade-ins, Sara's flash, hero-effect colour cycling) are undone within a frame: no periodic reload
+;   through the NMI ($35 job + a skipped frame command, which delayed P2's tile DMA);
+; - no slot free (!P2PAL = 4): a band. Pick an OBJ palette (3,0,7,6,5,4; never the cycled hero-effect 1/2; 5-7 not
+;   during C8 bosses, which draw after this hook) that no game sprite uses on P2's rows +-8; P2's colours go in on the
+;   5 lines above P2 and the slot's own palette (ROM C8:D000 + (tracker-1)*32) back on the 5 lines below it.
+p2_hmask: db $A8                      ; channels 3,5,7 ($00 = HDMA never enabled: the test twin)
+p2_ordh:  db 3,0,7,6,5,4,$FF
+
+p2_hoff:               ; any size: HDMA off (bits out of $0831; the NMI stops it next frame)
+    PHP : SEP #$20
+    LDA.l !HMODE : BEQ +
+    LDA #$00 : STA.l !HMODE
+    LDA.l p2_hmask : EOR #$FF : AND.l $000831 : STA.l $000831
++   PLP
+    RTS
+
+p2_hwd:                ; any size: watchdog, no table built for 20+ frames (menus, scenes off the field loop)
+    PHP : SEP #$20
+    LDA.l !HMODE : BEQ +
+    LDA.l $7E149A : SEC : SBC.l !HNMI : CMP #$14 : BCC +
+    JSR p2_hoff
++   PLP
+    RTS
+
+p2_hdma:               ; after p2_combat, before p2_draw. DB=$7E D=$1400; returns A16 X16
+    PHB
+    SEP #$20
+    LDA #$7F : PHA : PLB
+    LDA.l !P2PAL : STA.l !PDRAW
+    LDA.l !HMODE : BNE +
+    LDA.l $000831 : AND.l p2_hmask : BEQ +
+    BRL .done                         ; the game's own HDMA on 3/5/7: stay off (palmgr's periodic reload covers)
++   LDA.l $7E149A : STA.l !HNMI
+    REP #$10
+    LDA.l !P2PAL : CMP #$04 : BNE + : BRL .band
++   CMP #$08 : BCC + : BRL .off
++   STA.l !HSLOT
+    JSR p2_hbuf
+    JSR p2_hadr
+    JSR p2_hp2x : REP #$20 : LDA.l !HPX : TAX : SEP #$20
+    LDA #$01 : STA.l !HLC
+    JSR p2_hgrp                       ; lines 0-4
+    JSR p2_hend
+    LDA #$01 : BRL .on
+.band:
+    REP #$20
+    LDA.l !P2Y : SEC : SBC.l $000067 : CLC : ADC.l !P2DY : STA.l !HSY   ; = p2_draw's screen y
+    BPL + : BRL .off
++   CMP #$0008 : BCS + : BRL .off     ; first write on line y-5 (line 0 holds the harmless lead-in)
++   CMP #$00AB : BCC + : BRL .off     ; last restore on line y+52 <= 222 (inside the frame)
++   SEP #$20
+    JSR p2_hscan
+    LDA.l !HMODE : CMP #$02 : BNE +
+    LDA.l !HSLOT : JSR p2_hcand : BCS .got
++   LDY #$0000
+-   TYX : LDA.l p2_ordh,x : BPL + : BRL .off
++
+    PHY : JSR p2_hcand : PLY : BCS .got
+    INY : BRA -
+.got:
+    STA.l !HSLOT : STA.l !PDRAW
+    JSR p2_hbuf
+    JSR p2_hadr
+    REP #$20
+    LDA.l !HSLOT : AND #$00FF : TAX
+    LDA.l $7E1DEF,x : AND #$00FF : DEC : ASL #5 : INC #2 : STA.l !HRX
+    LDA.l !HSY : SEC : SBC #$0005 : STA.l !HTMP   ; lines before P2's first group (3..165)
+    SEP #$20
+    CMP #$80 : BCC +
+    LDA #$7F : STA.l !HCNT : REP #$20 : LDA.l !HRX : TAX : SEP #$20 : JSR p2_hemit   ; lead-in: the slot's own colours 1-3 (no change)
+    LDA.l !HTMP : SEC : SBC #$7F
++   STA.l !HCNT : REP #$20 : LDA.l !HRX : TAX : SEP #$20 : JSR p2_hemit
+    JSR p2_hp2x : REP #$20 : LDA.l !HPX : TAX : SEP #$20
+    LDA #$31 : STA.l !HLC             ; P2's colours on lines y-5..y-1; the 5th waits 49 lines
+    JSR p2_hgrp
+    JSR p2_hadr : REP #$20 : LDA.l !HRX : TAX : SEP #$20
+    LDA #$01 : STA.l !HLC             ; the slot's own colours back on lines y+48..y+52
+    JSR p2_hgrp
+    JSR p2_hend
+    LDA #$02
+.on:                   ; A8 = mode; table just built in buffer !HBUF
+    STA.l !HMODE
+    LDA #$03 : STA.l $004330 : LDA #$21 : STA.l $004331
+    LDA #$02 : STA.l $004350 : STA.l $004370
+    LDA #$22 : STA.l $004351 : STA.l $004371
+    LDA #$7F : STA.l $004334 : STA.l $004354 : STA.l $004374
+    REP #$20
+    LDA.l !HBUF : AND #$0001 : XBA : CLC : ADC #$FC00 : STA.l $004332
+    CLC : ADC #$0060 : STA.l $004352
+    CLC : ADC #$0050 : STA.l $004372
+    SEP #$20
+    LDA.l !HBUF : EOR #$01 : AND #$01 : STA.l !HBUF
+    LDA.l $000831 : ORA.l p2_hmask : STA.l $000831
+    BRA .done
+.off:
+    SEP #$20
+    JSR p2_hoff
+.done:
+    PLB
+    REP #$30
+    RTS
+
+p2_hcand:              ; A8 = slot -> C set (A = slot) if the band may use it. Uses X.
+    STA.l !HTMP2
+    REP #$20 : AND #$0007 : TAX : SEP #$20
+    LDA.l !HBLK : AND.l p2_bit,x : BNE .no
+    CPX #$0005 : BCC +
+    LDA.l $000950 : ORA.l $000951 : BNE .no      ; C8 boss up: its sprites (slots 5-7) come after this hook
++   LDA.l $7E1DEF,x : BEQ .no                     ; no palette recorded there: nothing to put back
+    LDA.l !HTMP2 : SEC
+    RTS
+.no:
+    CLC
+    RTS
+
+p2_hbuf:               ; A8 X16: write pointers to the idle buffer
+    REP #$20
+    LDA.l !HBUF : AND #$0001 : XBA : CLC : ADC #$FC00 : STA.l !HY3
+    CLC : ADC #$0060 : STA.l !HY5
+    SEP #$20
+    RTS
+p2_hadr:               ; A8: !HADR = CGRAM address of !HSLOT's colour 1
+    LDA.l !HSLOT : ASL #4 : ORA #$81 : STA.l !HADR
+    RTS
+p2_hp2x:               ; A8 X16: !HPX = P2's palette, colour 1 offset
+    REP #$20 : JSR p2_palid : AND #$00FF : ASL #5 : INC #2 : STA.l !HPX : SEP #$20
+    RTS
+p2_hgrp:               ; A8 X16 (DB=$7F): 5 entries, colours 1-15 from C8:D000+X (X = colour 1), counts 1,1,1,1,!HLC
+    LDA #$05 : STA.l !HG
+-   LDA #$01 : STA.l !HCNT
+    LDA.l !HG : CMP #$01 : BNE +
+    LDA.l !HLC : STA.l !HCNT
++   JSR p2_hemit
+    LDA.l !HADR : CLC : ADC #$03 : STA.l !HADR
+    REP #$20 : TXA : CLC : ADC #$0006 : TAX : SEP #$20
+    LDA.l !HG : DEC : STA.l !HG : BNE -
+    RTS
+p2_hemit:              ; A8 X16 (DB=$7F): one entry on each channel: count !HCNT, colours X, X+2, X+4 at !HADR..+2
+    REP #$20 : LDA.l !HY3 : TAY : SEP #$20
+    LDA.l !HCNT : STA $0000,y
+    LDA.l !HADR : STA $0001,y : STA $0002,y
+    LDA.l $C8D000,x : STA $0003,y
+    LDA.l $C8D001,x : STA $0004,y
+    REP #$20 : TYA : CLC : ADC #$0005 : STA.l !HY3
+    LDA.l !HY5 : TAY : SEP #$20
+    LDA.l !HCNT : STA $0000,y : STA $0050,y
+    LDA.l $C8D002,x : STA $0001,y
+    LDA.l $C8D003,x : STA $0002,y
+    LDA.l $C8D004,x : STA $0051,y
+    LDA.l $C8D005,x : STA $0052,y
+    REP #$20 : TYA : CLC : ADC #$0003 : STA.l !HY5 : SEP #$20
+    RTS
+p2_hend:               ; A8 (DB=$7F): end markers
+    REP #$20 : LDA.l !HY3 : TAY : SEP #$20
+    LDA #$00 : STA $0000,y
+    REP #$20 : LDA.l !HY5 : TAY : SEP #$20
+    LDA #$00 : STA $0000,y : STA $0050,y
+    RTS
+
+p2_hscan:              ; A8 X16: !HBLK = palettes of visible game sprites on rows [y-8, y+55]
+    LDA #$00 : STA.l !HBLK
+    LDX #$0000 : TXY
+-   TXA : AND #$0C : BNE +
+    PHX : TYX : LDA.l $7E2200,x : PLX : STA.l !HPHI : INY
++   LDA.l !HPHI : AND #$03 : STA.l !HB2
+    LDA.l !HPHI : LSR #2 : STA.l !HPHI
+    LDA.l !HB2 : LSR : BCC +             ; x bit 8: only 241+ (wraps into column 0) is on screen
+    LDA.l $7E2000,x : CMP #$F1 : BCS + : BRL .nx
++   LDA.l $7E2003,x : LSR : BCC +        ; P2's own tiles (and their stale copies) don't count
+    LDA.l $7E2002,x : CMP #$88 : BCC +++
+    CMP #$90 : BCS + : BRL .nx
++++ CMP #$66 : BEQ .nx2 : CMP #$68 : BEQ .nx2 : CMP #$6C : BEQ .nx2 : CMP #$6E : BNE + : .nx2 : BRL .nx
++   REP #$20
+    LDA.l $7E2001,x : AND #$00FF : STA.l !HTMP          ; y
+    LDA.l !HB2 : AND #$0002 : ASL #2 : CLC : ADC #$0008 : CLC : ADC.l !HTMP : STA.l !HTMP2   ; y+h
+    LDA.l !HSY : CLC : ADC #$0037 : CMP.l !HTMP : BCC +  ; hi >= y
+    LDA.l !HSY : SEC : SBC #$0008 : CMP.l !HTMP2 : BCC .blk   ; and lo < y+h
++   LDA.l !HTMP2 : CMP #$0101 : BCC .nb                  ; wraps past 256 into the top rows?
+    SEC : SBC #$0100 : STA.l !HTMP2
+    LDA.l !HSY : SEC : SBC #$0008 : CMP.l !HTMP2 : BCC .blk
+.nb:
+    SEP #$20
+    BRA .nx
+.blk:
+    SEP #$20
+    LDA.l $7E2003,x : LSR : AND #$07
+    PHX : REP #$20 : AND #$0007 : TAX : SEP #$20 : LDA.l p2_bit,x : PLX
+    ORA.l !HBLK : STA.l !HBLK
+.nx:
+    INX #4 : CPX #$0200 : BCS + : BRL -
++   RTS
+
 ; ---- per tick: movement, collision, leash, animation ---------------------------------------
 p2_tick:
     REP #$30
@@ -688,6 +921,7 @@ p2_tick:
     LDA.l !CB_FLAG : CMP #$02C0 : BNE ++         ; the backup only if it's still ours (the field reuses $1D40)
     LDA #$0000 : STA.l !CB_FLAG
 ++  JSR p2_palrel                 ; a borrowed palette slot goes back to the game
+    JSR p2_hoff
     LDA #$0000 : STA.l !CO_FLAG : STA.l !P2SIG : STA.l !DOWN
     PLA                            ; drop p2_tick's return: skip combat/draw this frame
     BRL p2_field_left
@@ -1078,7 +1312,7 @@ p2_draw:
     LDA.l !P2X : SEC : SBC $0069 : CLC : ADC.l !P2DX : STA !S+$F0   ; screen x
     LDA.l !P2Y : SEC : SBC $0067 : CLC : ADC.l !P2DY : STA !S+$F2   ; screen y
     SEP #$20
-    LDA.l !P2PAL : ASL : ORA #$21 : STA !S+$F4                      ; attr
+    LDA.l !PDRAW : ASL : ORA #$21 : STA !S+$F4                      ; attr (own slot, band slot or P1's 4)
     REP #$20
     LDY #$0000
 -   TYX
