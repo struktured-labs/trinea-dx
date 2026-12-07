@@ -330,6 +330,13 @@ coop_lbl:
 !HG     = $7FFEF6
 !HRX    = $7FFEF8     ; 16: ROM offset (C8:D000+) of the restore palette's colour 1
 !HPX    = $7FFEFA     ; 16: same for P2's palette
+!HWRAP  = $7FFEFC     ; slot+1 whose own palette is still to be put back on lines 0-4 (a bottom 'wrap' band), 0 none
+!HTRK   = $7FFED6     ; tracker byte at P2's own slot when P2 took it
+!HPM    = $7FFED7     ; mode before this build
+!HPS    = $7FFED8     ; slot before this build
+!HLO    = $7FFED0     ; 16: band rows (scan) lo
+!HHI    = $7FFED2     ; 16: hi
+!HB0    = $7FFED4     ; 16: second range rows 0..HB0 ($FFFF none)
 !HPMK   = $7FF178     ; 7 bytes: enemy slot n already HP-scaled for co-op (cleared when the slot empties)
 
 ; Field frame end (C0:90CF, only called by the field loops) posts the frame command $32 to the
@@ -730,79 +737,88 @@ p2_ordb: db 7,6,5,2,1,$FF      ; enemy slots first (OBJ colour math only applies
 p2_hmask: db $A8                      ; channels 3,5,7 ($00 = HDMA never enabled: the test twin)
 p2_ordh:  db 3,0,7,6,5,4,$FF
 
-p2_hoff:               ; any size: HDMA off (bits out of $0831; the NMI stops it next frame)
+p2_hoff:               ; field loop context (D=$1400, DB=$7E), any size: HDMA off now (bits out of $0831, latched by the
+    PHP : SEP #$20     ; next NMI). A wrap table left P2's colours in its slot at frame end: the slot's own palette goes
+    LDA.l !HMODE : BEQ + ; back through the NMI loader (as p2_palgive)
+    PHA
+    LDA #$00 : STA.l !HMODE
+    LDA.l p2_hmask : EOR #$FF : AND.l $000831 : STA.l $000831
+    PLA : CMP #$01 : BNE ++
+    JSR p2_hleave                     ; own slot: the game's palette back if it loaded one there meanwhile
+++
+    LDA.l !HWRAP : BEQ +
+    JSR p2_hfix
++   PLP
+    RTS
+
+p2_hleave:             ; A8, field context: our HDMA stops writing P2's colours into own slot !HSLOT. If the game has loaded
+    PHX : REP #$10     ; a palette there since (tracker != !HTRK, the value when P2 took it), the HDMA has been overwriting
+    LDA.l !HSLOT : REP #$20 : AND #$0007 : TAX : SEP #$20   ; the game's load: load it again (NMI loader, tracker kept)
+    LDA.l $7E1DEF,x : BEQ + : CMP.l !HTRK : BEQ +
+    LDA.l !P2TRK : PHA : LDA.l !P2PID : PHA
+    LDA.l $7E1DEF,x : STA.l !P2TRK : DEC : STA.l !P2PID
+    PHB : LDA #$7E : PHA : PLB
+    JSR p2_palload
+    PLB
+    PLA : STA.l !P2PID : PLA : STA.l !P2TRK
++   PLX
+    RTS
+
+p2_hfix:               ; A8: reload !HWRAP-1's own palette (tracker kept), clear !HWRAP
+    PHX : REP #$10
+    LDA.l !HWRAP : DEC : REP #$20 : AND #$0007 : TAX : SEP #$20
+    LDA #$00 : STA.l !HWRAP
+    LDA.l $7E1DEF,x : BEQ +
+    LDA.l !P2TRK : PHA : LDA.l !P2PID : PHA
+    LDA.l $7E1DEF,x : STA.l !P2TRK : DEC : STA.l !P2PID
+    PHB : LDA #$7E : PHA : PLB
+    JSR p2_palload
+    PLB
+    PLA : STA.l !P2PID : PLA : STA.l !P2TRK
++   PLX
+    RTS
+
+p2_hwd:                ; any context/size: watchdog, no table built for 20+ frames (menus, scenes off the field loop)
     PHP : SEP #$20
     LDA.l !HMODE : BEQ +
-    LDA #$00 : STA.l !HMODE
+    LDA.l $7E149A : SEC : SBC.l !HNMI : CMP #$14 : BCC +
+    LDA.l !HWRAP : BEQ ++
+    PHB : PHX : PHY : REP #$10
+    LDA #$7F : PHA : PLB
+    JSR p2_hclean                      ; the wrap slot's own colours back on lines 0-4, then off at the next check
+    PLY : PLX : PLB
+    BRA +
+++  LDA #$00 : STA.l !HMODE
     LDA.l p2_hmask : EOR #$FF : AND.l $000831 : STA.l $000831
 +   PLP
     RTS
 
-p2_hwd:                ; any size: watchdog, no table built for 20+ frames (menus, scenes off the field loop)
-    PHP : SEP #$20
-    LDA.l !HMODE : BEQ +
-    LDA.l $7E149A : SEC : SBC.l !HNMI : CMP #$14 : BCC +
-    JSR p2_hoff
-+   PLP
+p2_hclean:             ; A8 X16 DB=$7F: table = !HWRAP's own palette on lines 0-4 only; mode 3
+    JSR p2_hbuf
+    JSR p2_hpre
+    JSR p2_hend
+    LDA.l $7E149A : STA.l !HNMI
+    LDA #$03
+    JMP p2_hregs
+
+p2_hpre:               ; A8 X16 DB=$7F: if !HWRAP: its own colours on lines 0-4 (counts 1), !HWRAP cleared. C set if emitted.
+    LDA.l !HWRAP : BNE + : CLC : RTS
++   DEC : PHA : ASL #4 : ORA #$81 : STA.l !HADR
+    PLA : REP #$20 : AND #$0007 : TAX : LDA.l $7E1DEF,x : AND #$00FF : DEC : ASL #5 : INC #2 : TAX : SEP #$20
+    LDA #$01 : STA.l !HLC
+    JSR p2_hgrp
+    LDA #$00 : STA.l !HWRAP
+    SEC
     RTS
 
-p2_hdma:               ; after p2_combat, before p2_draw. DB=$7E D=$1400; returns A16 X16
-    PHB
-    SEP #$20
-    LDA #$7F : PHA : PLB
-    LDA.l !P2PAL : STA.l !PDRAW
-    LDA.l !HMODE : BNE +
-    LDA.l $000831 : AND.l p2_hmask : BEQ +
-    BRL .done                         ; the game's own HDMA on 3/5/7: stay off (palmgr's periodic reload covers)
-+   LDA.l $7E149A : STA.l !HNMI
-    REP #$10
-    LDA.l !P2PAL : CMP #$04 : BNE + : BRL .band
-+   CMP #$08 : BCC + : BRL .off
-+   STA.l !HSLOT
-    JSR p2_hbuf
-    JSR p2_hadr
-    JSR p2_hp2x : REP #$20 : LDA.l !HPX : TAX : SEP #$20
-    LDA #$01 : STA.l !HLC
-    JSR p2_hgrp                       ; lines 0-4
-    JSR p2_hend
-    LDA #$01 : BRL .on
-.band:
-    REP #$20
-    LDA.l !P2Y : SEC : SBC.l $000067 : CLC : ADC.l !P2DY : STA.l !HSY   ; = p2_draw's screen y
-    BPL + : BRL .off
-+   CMP #$0008 : BCS + : BRL .off     ; first write on line y-5 (line 0 holds the harmless lead-in)
-+   CMP #$00AB : BCC + : BRL .off     ; last restore on line y+52 <= 222 (inside the frame)
-+   SEP #$20
-    JSR p2_hscan
-    LDA.l !HMODE : CMP #$02 : BNE +
-    LDA.l !HSLOT : JSR p2_hcand : BCS .got
-+   LDY #$0000
--   TYX : LDA.l p2_ordh,x : BPL + : BRL .off
-+
-    PHY : JSR p2_hcand : PLY : BCS .got
-    INY : BRA -
-.got:
-    STA.l !HSLOT : STA.l !PDRAW
-    JSR p2_hbuf
-    JSR p2_hadr
-    REP #$20
-    LDA.l !HSLOT : AND #$00FF : TAX
-    LDA.l $7E1DEF,x : AND #$00FF : DEC : ASL #5 : INC #2 : STA.l !HRX
-    LDA.l !HSY : SEC : SBC #$0005 : STA.l !HTMP   ; lines before P2's first group (3..165)
-    SEP #$20
-    CMP #$80 : BCC +
-    LDA #$7F : STA.l !HCNT : REP #$20 : LDA.l !HRX : TAX : SEP #$20 : JSR p2_hemit   ; lead-in: the slot's own colours 1-3 (no change)
-    LDA.l !HTMP : SEC : SBC #$7F
-+   STA.l !HCNT : REP #$20 : LDA.l !HRX : TAX : SEP #$20 : JSR p2_hemit
-    JSR p2_hp2x : REP #$20 : LDA.l !HPX : TAX : SEP #$20
-    LDA #$31 : STA.l !HLC             ; P2's colours on lines y-5..y-1; the 5th waits 49 lines
-    JSR p2_hgrp
-    JSR p2_hadr : REP #$20 : LDA.l !HRX : TAX : SEP #$20
-    LDA #$01 : STA.l !HLC             ; the slot's own colours back on lines y+48..y+52
-    JSR p2_hgrp
-    JSR p2_hend
-    LDA #$02
-.on:                   ; A8 = mode; table just built in buffer !HBUF
+p2_hwait:              ; A16 = lines (>= 1), X16 DB=$7F: harmless entries (the band slot's own colours 1-3) that wait A lines
+-   CMP #$0080 : BCC +
+    PHA : SEP #$20 : LDA #$7F : STA.l !HCNT : JSR p2_hadr : REP #$20 : LDA.l !HRX : TAX : SEP #$20 : JSR p2_hemit : REP #$20
+    PLA : SEC : SBC #$007F : BRA -
++   SEP #$20 : STA.l !HCNT : JSR p2_hadr : REP #$20 : LDA.l !HRX : TAX : SEP #$20 : JSR p2_hemit
+    RTS
+
+p2_hregs:              ; A8 = mode; the table just built in buffer !HBUF goes live at the next frame
     STA.l !HMODE
     LDA #$03 : STA.l $004330 : LDA #$21 : STA.l $004331
     LDA #$02 : STA.l $004350 : STA.l $004370
@@ -815,10 +831,118 @@ p2_hdma:               ; after p2_combat, before p2_draw. DB=$7E D=$1400; return
     SEP #$20
     LDA.l !HBUF : EOR #$01 : AND #$01 : STA.l !HBUF
     LDA.l $000831 : ORA.l p2_hmask : STA.l $000831
+    RTS
+
+p2_hdma:               ; after p2_combat, before p2_draw. DB=$7E D=$1400; returns A16 X16
+    PHB
+    SEP #$20
+    LDA.l !HMODE : STA.l !HPM : LDA.l !HSLOT : STA.l !HPS   ; mode/slot before this build
+    LDA #$7F : PHA : PLB
+    LDA.l !P2PAL : STA.l !PDRAW
+    LDA.l !HMODE : BNE +
+    LDA.l $000831 : AND.l p2_hmask : BEQ +
+    BRL .done                         ; the game's own HDMA on 3/5/7: stay off (palmgr's periodic reload covers)
++   LDA.l $7E149A : STA.l !HNMI
+    REP #$10
+    LDA.l !P2PAL : CMP #$04 : BNE + : BRL .band
++   CMP #$08 : BCC + : BRL .off
++   STA.l !HSLOT
+    LDA.l !HPM : CMP #$01 : BNE +     ; own slot taken now (or a new one): note the tracker the game had there
+    LDA.l !HPS : CMP.l !HSLOT : BEQ ++
++   PHX : LDA.l !HSLOT : REP #$20 : AND #$0007 : TAX : SEP #$20 : LDA.l $7E1DEF,x : STA.l !HTRK : PLX
+++  JSR p2_hbuf
+    JSR p2_hpre                       ; a wrap slot to put back first: P2's lines move to 5-9
+    JSR p2_hadr
+    JSR p2_hp2x : REP #$20 : LDA.l !HPX : TAX : SEP #$20
+    LDA #$01 : STA.l !HLC
+    JSR p2_hgrp                       ; P2's colours on lines 0-4 (5-9)
+    JSR p2_hend
+    LDA #$01 : BRL .on
+.band:                 ; kinds: top (y < 6), mid (6..170), bottom (171..223, wraps: P2's colours stay to the frame end and
+    REP #$20           ; the slot's own come back on lines 0-4 of the next frame)
+    LDA.l !P2Y : SEC : SBC.l $000067 : CLC : ADC.l !P2DY : STA.l !HSY   ; = p2_draw's screen y
+    CLC : ADC #$0028 : CMP #$0108 : BCC + : BRL .off                  ; -40..223 only
++   LDA #$FFFF : STA.l !HB0                                             ; second range (rows 0..HB0) none
+    LDA.l !HSY : BMI .top : CMP #$0006 : BCC .top
+    CMP #$00AB : BCS .bot
+    SEC : SBC #$0008 : STA.l !HLO : CLC : ADC #$003F : STA.l !HHI : BRA .scan   ; rows y-8 .. y+55
+.top:
+    LDA #$0000 : STA.l !HLO : LDA.l !HSY : CLC : ADC #$0037 : STA.l !HHI : BRA .scan
+.bot:
+    SEC : SBC #$0008 : STA.l !HLO : LDA #$00FF : STA.l !HHI
+    LDA #$000C : STA.l !HB0                                             ; + rows 0..12 (the restore lines)
+.scan:
+    SEP #$20
+    JSR p2_hscan
+    LDA.l !HMODE : CMP #$02 : BNE +
+    LDA.l !HSLOT : JSR p2_hcand : BCS .got
++   LDY #$0000
+-   TYX : LDA.l p2_ordh,x : BPL + : BRL .none
++   PHY : JSR p2_hcand : PLY : BCS .got
+    INY : BRA -
+.got:
+    STA.l !HSLOT
+    REP #$20
+    AND #$0007 : TAX
+    LDA.l $7E1DEF,x : AND #$00FF : DEC : ASL #5 : INC #2 : STA.l !HRX
+    SEP #$20
+    LDA.l !HWRAP : BEQ ++                 ; a wrap slot from last tick still to put back on lines 0-4:
+    REP #$20 : LDA.l !HSY : BMI .cl : CMP #$000B : BCC .cl : SEP #$20   ; top: no room
+    LDA.l !HSY : CMP #$AB : BCC ++        ; mid: fits after it
+    LDA.l !HWRAP : DEC : CMP.l !HSLOT : BEQ ++   ; bottom: only if it's the same slot (its own lines 0-4 do it)
+.cl:
+    SEP #$20
+    LDA.l !P2PAL : STA.l !PDRAW           ; this tick: put it back only, P2 on P1's palette
+    JSR p2_hclean
+    BRL .done
+++  LDA.l !HSLOT : STA.l !PDRAW
+    JSR p2_hbuf
+    REP #$20 : LDA.l !HSY : BMI .btop : CMP #$0006 : BCC .btop : CMP #$00AB : BCS .bbot
+    SEP #$20                                                    ; mid
+    JSR p2_hpre : REP #$20 : LDA.l !HSY : BCC + : SBC #$0005      ; (C set: lines 0-4 used, wait from line 5)
++   SEC : SBC #$0005 : JSR p2_hwait                              ; lead-in: the slot's own colours 1-3 (no change)
+    JSR p2_hadr : JSR p2_hp2x : REP #$20 : LDA.l !HPX : TAX : SEP #$20
+    LDA #$31 : STA.l !HLC : JSR p2_hgrp                          ; P2's colours on lines y-5..y-1; the 5th waits 49 lines
+    JSR p2_hadr : REP #$20 : LDA.l !HRX : TAX : SEP #$20
+    LDA #$01 : STA.l !HLC : JSR p2_hgrp                          ; the slot's own colours back on lines y+48..y+52
+    BRL .fin
+.btop:
+    SEP #$20
+    JSR p2_hadr : JSR p2_hp2x : REP #$20 : LDA.l !HPX : TAX : SEP #$20
+    LDA.l !HSY : CLC : ADC #$2C : STA.l !HLC : JSR p2_hgrp       ; P2's colours on lines 0-4; the 5th waits to y+48
+    JSR p2_hadr : REP #$20 : LDA.l !HRX : TAX : SEP #$20
+    LDA #$01 : STA.l !HLC : JSR p2_hgrp
+    BRL .fin
+.bbot:
+    SEP #$20
+    LDA #$00 : STA.l !HWRAP
+    JSR p2_hadr : REP #$20 : LDA.l !HRX : TAX : SEP #$20
+    LDA #$01 : STA.l !HLC : JSR p2_hgrp                          ; the slot's own colours on lines 0-4 (last frame's P2 out)
+    REP #$20 : LDA.l !HSY : SEC : SBC #$000A : JSR p2_hwait      ; wait to line y-5
+    JSR p2_hadr : JSR p2_hp2x : REP #$20 : LDA.l !HPX : TAX : SEP #$20
+    LDA #$01 : STA.l !HLC : JSR p2_hgrp                          ; P2's colours on lines y-5..y-1, kept to the frame end
+    JSR p2_hend
+    LDA.l !HSLOT : INC : STA.l !HWRAP
+    LDA #$02 : BRA .on
+.fin:
+    JSR p2_hend
+    LDA #$00 : STA.l !HWRAP
+    LDA #$02
+.on:                   ; A8 = mode
+    JSR p2_hregs
+    LDA.l !HPM : CMP #$01 : BNE .done                   ; was on an own slot that it isn't on now: (the new table is
+    LDA.l !HMODE : CMP #$01 : BNE + : LDA.l !HPS : CMP.l !HSLOT : BEQ .done   ; already latched for the next frame)
++   LDA.l !HSLOT : PHA : LDA.l !HPS : STA.l !HSLOT
+    JSR p2_hleave
+    PLA : STA.l !HSLOT
     BRA .done
+.none:
 .off:
     SEP #$20
-    JSR p2_hoff
+    LDA.l !HWRAP : BEQ +                  ; put the wrap slot back first (table on lines 0-4), off next tick
+    JSR p2_hclean
+    BRA .done
++   JSR p2_hoff
 .done:
     PLB
     REP #$30
@@ -881,7 +1005,7 @@ p2_hend:               ; A8 (DB=$7F): end markers
     LDA #$00 : STA $0000,y : STA $0050,y
     RTS
 
-p2_hscan:              ; A8 X16: !HBLK = palettes of visible game sprites on rows [y-8, y+55]
+p2_hscan:              ; A8 X16: !HBLK = palettes of visible game sprites on rows [HLO, HHI] or [0, HB0]
     LDA #$00 : STA.l !HBLK
     LDX #$0000 : TXY
 -   TXA : AND #$0C : BNE +
@@ -897,11 +1021,14 @@ p2_hscan:              ; A8 X16: !HBLK = palettes of visible game sprites on row
 +   REP #$20
     LDA.l $7E2001,x : AND #$00FF : STA.l !HTMP          ; y
     LDA.l !HB2 : AND #$0002 : ASL #2 : CLC : ADC #$0008 : CLC : ADC.l !HTMP : STA.l !HTMP2   ; y+h
-    LDA.l !HSY : CLC : ADC #$0037 : CMP.l !HTMP : BCC +  ; hi >= y
-    LDA.l !HSY : SEC : SBC #$0008 : CMP.l !HTMP2 : BCC .blk   ; and lo < y+h
-+   LDA.l !HTMP2 : CMP #$0101 : BCC .nb                  ; wraps past 256 into the top rows?
+    LDA.l !HHI : CMP.l !HTMP : BCC +                    ; HHI >= y
+    LDA.l !HLO : CMP.l !HTMP2 : BCC .blk                ; and HLO < y+h
++   LDA.l !HB0 : BMI +                                  ; rows 0..HB0
+    CMP.l !HTMP : BCS .blk
++   LDA.l !HTMP2 : CMP #$0101 : BCC .nb                 ; wraps past 256 into the top rows?
     SEC : SBC #$0100 : STA.l !HTMP2
-    LDA.l !HSY : SEC : SBC #$0008 : CMP.l !HTMP2 : BCC .blk
+    LDA.l !HB0 : BPL .blk                               ; (any top range: the wrapped part starts at row 0)
+    LDA.l !HLO : CMP.l !HTMP2 : BCC .blk
 .nb:
     SEP #$20
     BRA .nx
