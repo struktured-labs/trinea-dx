@@ -334,6 +334,8 @@ coop_lbl:
 !HTRK   = $7FFED6     ; tracker byte at P2's own slot when P2 took it
 !HPM    = $7FFED7     ; mode before this build
 !HPS    = $7FFED8     ; slot before this build
+!HTMPM  = $7FFED9     ; p2_hmine scratch
+!HGAME  = $7FFEDA     ; count: the game took one of channels 3/5/7 while ours was on (debug/QA)
 !HLO    = $7FFED0     ; 16: band rows (scan) lo
 !HHI    = $7FFED2     ; 16: hi
 !HB0    = $7FFED4     ; 16: second range rows 0..HB0 ($FFFF none)
@@ -742,13 +744,33 @@ p2_hoff:               ; field loop context (D=$1400, DB=$7E), any size: HDMA of
     LDA.l !HMODE : BEQ + ; back through the NMI loader (as p2_palgive)
     PHA
     LDA #$00 : STA.l !HMODE
-    LDA.l p2_hmask : EOR #$FF : AND.l $000831 : STA.l $000831
+    JSR p2_hmine : AND.l p2_hmask : EOR #$FF : AND.l $000831 : STA.l $000831   ; ours only
     PLA : AND #$7F : CMP #$01 : BNE ++
     JSR p2_hleave                     ; own slot: the game's palette back if it loaded one there meanwhile
 ++
     LDA.l !HWRAP : BEQ +
     JSR p2_hfix
 +   PLP
+    RTS
+
+p2_hmine:              ; A8, any DB -> A = the $0831 bits of channels 3/5/7 whose registers are still ours. The game has
+    LDA #$00 : STA.l !HTMPM           ; its own HDMA set-ups on these (NMI jobs $39 ch7 windows, $3E/$40 ch5, $3B ch3; the
+    LDA.l $004331 : CMP #$21 : BNE +  ; ending/credits in EA/EB): a channel it has set up is never touched or switched off
+    LDA.l $004330 : CMP #$03 : BNE +
+    LDA.l $004334 : CMP #$7F : BNE +
+    LDA.l $004333 : AND #$FE : CMP #$FC : BNE +
+    LDA #$08 : STA.l !HTMPM
++   LDA.l $004351 : CMP #$22 : BNE +
+    LDA.l $004350 : CMP #$02 : BNE +
+    LDA.l $004354 : CMP #$7F : BNE +
+    LDA.l $004353 : AND #$FE : CMP #$FC : BNE +
+    LDA.l !HTMPM : ORA #$20 : STA.l !HTMPM
++   LDA.l $004371 : CMP #$22 : BNE +
+    LDA.l $004370 : CMP #$02 : BNE +
+    LDA.l $004374 : CMP #$7F : BNE +
+    LDA.l $004373 : AND #$FE : CMP #$FC : BNE +
+    LDA.l !HTMPM : ORA #$80 : STA.l !HTMPM
++   LDA.l !HTMPM
     RTS
 
 p2_hleave:             ; A8, field context: our HDMA stops writing P2's colours into own slot !HSLOT. If the game has loaded
@@ -782,6 +804,7 @@ p2_hwd:                ; any context/size: watchdog, no table built for 20+ fram
     PHP : SEP #$20
     LDA.l !HMODE : BEQ + : BMI +
     LDA.l $7E149A : SEC : SBC.l !HNMI : CMP #$14 : BCC +
+    JSR p2_hmine : CMP #$A8 : BNE ++     ; the game has one of the channels now: no table work, ours off
     LDA.l !HWRAP : BEQ ++
     PHB : PHX : PHY : REP #$10
     LDA #$7F : PHA : PLB
@@ -792,7 +815,7 @@ p2_hwd:                ; any context/size: watchdog, no table built for 20+ fram
     LDA #$81 : BRA +++                  ; on that slot (p2_hleave can't load from here: any context)
 ++  LDA #$00
 +++ STA.l !HMODE
-    LDA.l p2_hmask : EOR #$FF : AND.l $000831 : STA.l $000831
+    JSR p2_hmine : AND.l p2_hmask : EOR #$FF : AND.l $000831 : STA.l $000831
 +   PLP
     RTS
 
@@ -842,7 +865,11 @@ p2_hdma:               ; after p2_combat, before p2_draw. DB=$7E D=$1400; return
     LDA.l !HMODE : AND #$7F : STA.l !HPM : LDA.l !HSLOT : STA.l !HPS   ; mode/slot before this build
     LDA #$7F : PHA : PLB
     LDA.l !P2PAL : STA.l !PDRAW
-    LDA.l !HMODE : BEQ ++ : BPL +
+    LDA.l !HMODE : BEQ ++ : BMI ++
+    JSR p2_hmine : CMP #$A8 : BEQ +   ; ours on, but the game has set up one of 3/5/7 since: ours off, theirs left alone
+    LDA.l !HGAME : INC : BEQ +++ : STA.l !HGAME
++++ JSR p2_hoff
+    BRL .done
 ++  LDA.l $000831 : AND.l p2_hmask : BEQ +
     BRL .done                         ; the game's own HDMA on 3/5/7: stay off (palmgr's periodic reload covers)
 +   LDA.l $7E149A : STA.l !HNMI
