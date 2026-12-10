@@ -355,6 +355,8 @@ coop_lbl:
 ;  * the flag-off path is padded to a whole number of spin periods, so the NMI lands on the same
 ;    loop phase. Padding found by sweep (m3/); verified with fin/soak/off. Don't edit this path.
 !C0SPIN = $C0031E
+org $C04643
+    JSL coop_fo            ; was SEP #$20 : LDA #$00 (4 bytes), C0:4641 fade-out: PHP : PHY : SEP #$20 : LDA #$00 : LDX #$2FFF
 org $C090DF
     JML p2_fw
     NOP
@@ -815,20 +817,41 @@ p2_hwd:                ; any context/size: watchdog, no table built for 20+ fram
     PHP : SEP #$20
     LDA.l !HMODE : BEQ + : BMI +
     LDA.l $7E149A : SEC : SBC.l !HNMI : CMP #$14 : BCC +
+    JSR p2_hwdo
++   PLP
+    RTS
+
+p2_hwdo:               ; A8, HMODE on: ours off (bits out of $0831, latched by the next NMI). C set instead if a wrap slot
+    PHP                ; had to be cleaned first (a table with its own colours goes live at the next frame; call again)
     JSR p2_hmine : CMP #$A8 : BNE ++     ; the game has one of the channels now: no table work, ours off
     LDA.l !HWRAP : BEQ ++
     PHB : PHX : PHY : REP #$10
     LDA #$7F : PHA : PLB
     JSR p2_hclean                      ; the wrap slot's own colours back on lines 0-4, then off at the next check
     PLY : PLX : PLB
-    BRA +
+    PLP : SEC
+    RTS
 ++  LDA.l !HMODE : CMP #$01 : BNE ++     ; own slot: $81 = off by the watchdog, the next build still sees it was
     LDA #$81 : BRA +++                  ; on that slot (p2_hleave can't load from here: any context)
 ++  LDA #$00
 +++ STA.l !HMODE
     JSR p2_hmine : AND.l p2_hmask : EOR #$FF : AND.l $000831 : STA.l $000831
-+   PLP
+    PLP : CLC
     RTS
+
+coop_fo:               ; JSL from C0:4643, the game's screen fade-out (C0:4641; every room load and scene change starts
+    PHP                ; with it, while NMIs still run). P2's palette HDMA goes off now: the loads after it run with NMIs
+    SEP #$20           ; off and the screen blanked, $420C keeps its last latched value, and our channels' $2121/$2122
+    LDA.l !HMODE : BEQ .x : BMI .x     ; writes landed inside the game's CGRAM upload (byte-shifted BG colours, room 11)
+    JSR p2_hwdo : BCC .x
+    LDA.l $7E149A                      ; wrap slot: let the clean table go out (two NMIs; the fade itself waits on
+-   CMP.l $7E149A : BEQ -              ; NMIs, so they run here), then ours off
+    LDA.l $7E149A
+-   CMP.l $7E149A : BEQ -
+    JSR p2_hwdo
+.x: PLP
+    SEP #$20 : LDA #$00                ; displaced
+    RTL
 
 p2_hclean:             ; A8 X16 DB=$7F: table = !HWRAP's own palette on lines 0-4 only; mode 3
     JSR p2_hbuf
