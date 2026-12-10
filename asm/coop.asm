@@ -298,6 +298,8 @@ coop_lbl:
 !SPDLY  = 16          ; ticks between pad-2 X and the blast
 !SPA    = $7FF1B0     ; P2 special: pose ticks left (P2 holds its hero's special anim, can't move/swing)
 !SPTN   = $7FF1B2     ; 1 = the screen tint running now was started by P2's special (P2 stops it)
+!P2NEW  = $7FF1B4     ; ticks since a (re)spawn (+$8000 once the first tile upload is queued), 0 once it has gone out: P2 isn't drawn before (its VRAM
+                      ; tiles still hold whatever was there: a noise block on joins while the game's DMA slots were busy)
 !SPLEN  = 24          ; pose length (ticks): 16 to the blast + 8
 !SPTON  = 16          ; !SPA value at which the tint starts (8 ticks in, so its peak lands on the blast)
 !BM     = 12          ; px margin around the phase-2 boss collision rect for P2's swing centre
@@ -519,6 +521,9 @@ p2_spawn:              ; A16 X16
     LDA #$0000 : STA.l !ATK
     LDA #$00C0 : STA.l !PPAD      ; a held button must be released first
     LDA #$A55A : STA.l !P2SIG
+    LDA #$0001 : STA.l !P2NEW
+    JSR p2_tintoff                ; no special pose/tint carried into a (re)spawn
+    LDA #$0000 : STA.l !SPA
     LDA.l !P2X : STA.l !XSX : LDA.l !P2Y : STA.l !XSY
     LDA #$0000 : STA.l !XARM
     LDA.l !DOWN : BNE .dn
@@ -1489,9 +1494,13 @@ p2_ouch:               ; A = damage
 ; ---- drawing ------------------------------------------------------------------------------
 p2_draw:
     REP #$30
-    LDA.l !P2DRT : BEQ .nodma
-    SEP #$20
-    LDA $1581+10 : ORA $1581+20 : ORA $1581+30 : BNE .nodma   ; slots busy: next tick
+    LDA.l !P2NEW : BPL +              ; first upload queued on an earlier tick: out once the NMI has emptied the 3 entries
+    SEP #$20 : LDA $1581+10 : ORA $1581+20 : ORA $1581+30 : REP #$20 : BNE +
+    LDA #$0000 : STA.l !P2NEW
++   LDA.l !P2DRT : BNE + : BRL .nodma
++   SEP #$20
+    LDA $1581+10 : ORA $1581+20 : ORA $1581+30 : BEQ + : BRL .nodma
++   ; slots busy: next tick
     REP #$20
     LDA #$0080 : STA $1581+10+8 : STA $1581+20+8 : STA $1581+30+8
     LDA #$7880 : STA $1581+10+1 : LDA #$78C0 : STA $1581+10+3
@@ -1505,8 +1514,15 @@ p2_draw:
     LDA #$01 : STA $1581+10 : STA $1581+20 : STA $1581+30
     REP #$20
     LDA #$0000 : STA.l !P2DRT
+    LDA.l !P2NEW : BEQ .nodma : ORA #$8000 : STA.l !P2NEW   ; first upload queued
 .nodma:
     REP #$30
+    LDA.l !P2NEW : BEQ +++            ; just (re)spawned: not drawn until the first upload has gone out (queued, and the
+    INC : STA.l !P2NEW                ; game's NMI has consumed the three entries; that can take several frames), at most
+    AND #$7FFF : CMP #$000C : BCS ++  ; 12 ticks (then the old tiles are drawn as before)
+    RTS
+++  LDA #$0000 : STA.l !P2NEW
++++
     ; Keep drawing the last uploaded tiles while a new frame waits in the DMA
     ; queue (!P2DRT). Hiding here made P2 vanish for 1-3 frames on every facing
     ; or anim change.
