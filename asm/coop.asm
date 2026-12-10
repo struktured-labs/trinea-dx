@@ -296,6 +296,10 @@ coop_lbl:
 !SPT    = $7FF1AC     ; P2 special: ticks until the blast (0 = none)
 !HDM    = $7FF1AE     ; damage for p2_hitenemy2
 !SPDLY  = 16          ; ticks between pad-2 X and the blast
+!SPA    = $7FF1B0     ; P2 special: pose ticks left (P2 holds its hero's special anim, can't move/swing)
+!SPTN   = $7FF1B2     ; 1 = the screen tint running now was started by P2's special (P2 stops it)
+!SPLEN  = 24          ; pose length (ticks): 16 to the blast + 8
+!SPTON  = 16          ; !SPA value at which the tint starts (8 ticks in, so its peak lands on the blast)
 !BM     = 12          ; px margin around the phase-2 boss collision rect for P2's swing centre
 !BACC   = $7FF1A4     ; 2 bytes: boss damage carry (mod 3) per hitbox
 !XPRB   = $7FF1D0     ; $A55A while the event probe runs on P2's position (only exits dispatch then)
@@ -491,7 +495,9 @@ p2_field:
     LDA.l !P2HID : INC : STA.l !P2HID
     CMP #$10 : BCC .done
     REP #$20
-    LDA #$0000 : STA.l !P2SIG   ; respawn next to P1 when the hero reappears
+    JSR p2_tintoff
+    LDA #$0000 : STA.l !SPA
+    STA.l !P2SIG   ; respawn next to P1 when the hero reappears
     STA.l !HPMK : STA.l !HPMK+2 : STA.l !HPMK+4 : STA.l !HPMK+6   ; new room: rescan enemy slots
                      ; DOWN is kept: a downed P2 stays down across room changes / cutscenes
 .done:
@@ -1079,6 +1085,8 @@ p2_tick:
     LDA #$0000 : STA.l !CB_FLAG
 ++  JSR p2_palrel                 ; a borrowed palette slot goes back to the game
     JSR p2_hoff
+    JSR p2_tintoff                 ; P2's special tint (if running) off
+    LDA #$0000 : STA.l !SPA
     LDA #$0000 : STA.l !CO_FLAG : STA.l !P2SIG : STA.l !DOWN
     PLA                            ; drop p2_tick's return: skip combat/draw this frame
     BRL p2_field_left
@@ -1106,6 +1114,11 @@ p2_tick:
     JSR p2_anim                    ; downed: stay put (no leash), so P1 can walk off and come back to revive
     RTS
 .up:
+    LDA.l !SPA : BEQ .nopose        ; special: hold the hero's own special-attack anim (P1's: C0:9AF2/BAA8/D096 set
+    LDA.l !P2HO : TAX : LDA.l p2_spanim,x : AND #$00FF : STA.l !P2T2   ; $14DC = $45/$44/$30), no move/swing
+    LDA #$0000 : STA !T+$04
+    BRL .leash
+.nopose:
     LDA.l !ATK : BEQ +
     LDA.l !P2HO : TAX : LDA.l p2_atkbase,x : AND #$00FF : STA !T+$06
     LDA.l !P2FAC : AND #$000F : TAX : LDA.l p2_atkanim,x : AND #$00FF : CLC : ADC !T+$06 : STA.l !P2T2   ; hero's B anims
@@ -1260,6 +1273,15 @@ p2_script:             ; X = CE address of current entry
 ; +$23 contact damage). Same damage path as the hero's sword (C1:43E1): E7:030E / E7:0349.
 p2_combat:
     REP #$30
+    LDA.l !SPA : BEQ .nospa        ; special pose / tint timeline (runs even if downed, so the tint always stops)
+    DEC : STA.l !SPA
+    CMP.w #!SPTON : BNE +
+    JSR p2_tinton
+    BRA .nospa
++   CMP #$0000 : BNE .nospa
+    JSR p2_tintoff
+.nospa:
+    REP #$30
     LDA.l !DOWN : BEQ + : RTS      ; downed: no attack, no damage
 +
     ; ---- P2 special (prototype): pad-2 X, one of P2's special uses (!CO_P2+2). P1's specials (C0:9AF2 / BAA8 / D096,
@@ -1276,6 +1298,7 @@ p2_combat:
 .nosp:
     LDA !T+$0C : BEQ .spx
     LDA.l !ATK : BNE .spx
+    LDA.l !SPA : BNE .spx
     SEP #$20
     LDA.l !CO_P2+2 : BEQ .sp8
     DEC : STA.l !CO_P2+2 : STA.l !CB_FLAG+5
@@ -1283,12 +1306,15 @@ p2_combat:
     LDA.w #!SPDLY : STA.l !SPT
     LDA.w #!SPDLY+30 : STA.l !INV
     LDA #$0010 : STA.l !P2BLK
+    LDA.w #!SPLEN : STA.l !SPA
 .sp8:
     REP #$20
 .spx:
     LDA.l $00421A : XBA : AND #$00C0 : STA !T+$00   ; pad 2: B / Y (JOY2H)
     LDA.l !PPAD : EOR #$FFFF : AND !T+$00 : STA !T+$02
     LDA !T+$00 : STA.l !PPAD
+    LDA.l !SPA : BEQ + : LDA #$0000 : STA !T+$02
++   ; no new swing during the special pose
     LDA $149A : AND #$00FF : STA !T+$08            ; !ATKW = frames (NMI counter $149A) since P2's last swing began, capped at 255
     SEC : SBC.l !NMIL : AND #$00FF : CLC : ADC.l !ATKW
     CMP #$0100 : BCC + : LDA #$00FF
@@ -1353,6 +1379,30 @@ p2_special:            ; A16 X16: every live enemy takes $32 (what P1's special 
     REP #$20
     TXA : CLC : ADC #$0049 : TAX
     CPX #$1A07 : BCC .e
+    RTS
+
+p2_tinton:             ; A16 X16 (D=$1400 DB=$7E): the game's special screen tint (inline copy of C0:C7D7) in P2's
+    SEP #$20               ; hero colours, pulsed by the game itself (C0:C826, every frame). Not if P1's special
+    LDA.l $7E10BE : ORA.l $7E14E3 : BNE .x   ; ($10BE) or any tint is already running.
+    REP #$20
+    LDA.l !P2HO : INC : STA.l !T+$0E : ASL : CLC : ADC.l !T+$0E : TAX   ; (hero 1-3) * 3 into C0:C804
+    SEP #$20
+    LDA.l $C0C804,x : STA.l $7E14E9
+    LDA.l $C0C805,x : STA.l $7E14EA
+    LDA.l $C0C806,x : STA.l $7E14EB
+    LDA #$00 : STA.l $7E14E6 : STA.l $7E14E7 : STA.l $7E14E8 : STA.l $7E14E4
+    LDA #$01 : STA.l $7E14E3 : STA.l !SPTN
+.x: REP #$20
+    RTS
+
+p2_tintoff:            ; any context/size: stop the tint if P2 started it (inline C0:C81C) and P1's special hasn't
+    PHP : SEP #$20         ; taken it over since (then P1's own end stops it)
+    LDA.l !SPTN : BEQ .x
+    LDA #$00 : STA.l !SPTN
+    LDA.l $7E10BE : BNE .x
+    LDA #$00 : STA.l $7E14E3
+    LDA #$E0 : STA.l $002132
+.x: PLP
     RTS
 
 p2_hitenemy:           ; X = enemy struct. Mirrors C1:43E1 (4 damage, always doubled since #13)
@@ -1478,8 +1528,10 @@ p2_draw:
     LDA.l p2_tile,x : STA !S+$FA
     SEP #$20 : LDA !S+$F4 : STA !S+$FB : REP #$20                    ; feet/shadow ($66/$68) too: P1's are in P1's own palette
     LDA #$0002 : STA !S+$FC                                         ; large
-    JSR p2_put
-    INY : INY
+    CPY #$000C : BCC +                                              ; $66/$68 = the shared shadow tiles (Sara/Ryo):
+    LDA $1430 : AND #$00FF : CMP #$0001 : BEQ ++                    ; with P1 Hornisse (no shadow) they hold other
++   JSR p2_put                                                      ; Hornisse graphics: not drawn under P2 then
+++  INY : INY
     CPY #$0010 : BNE -
     RTS
 
@@ -1584,6 +1636,7 @@ p2_atkbase: db 48,52,56
 p2_atklen:  db 4,6,4      ; ticks (anim length: Hornisse 1+1+2, Sara 6 shown of 7, Ryo 1+1+1+1)
 p2_atkhit:  db 2,4,2      ; ATK value on the hit tick (2nd tick of the swing)
 p2_atkcyc:  db 20,28,40   ; min frames between swing starts = P1's own fastest cycle per hero, measured on v1.2.2: Hornisse 20 (B held), Sara 28 (B spam), Ryo 40 (B held or spam; one 3-strike burst)
+p2_spanim:  db $45,$44,$30  ; hero's special-attack anim id (P1's $14DC during C0:9AF2 / BAA8 / D096)
 p2_step:    db 4,4,8      ; base step per tick (C0:5DF3: 4 Hornisse/Sara, 8 Ryo)
 p2_dirtab: db 0,3,7,0, 5,4,6,5, 1,2,8,1, 0,3,7,0
 p2_dxtab:  db 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0, 0,1,$FF,0
