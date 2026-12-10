@@ -1096,7 +1096,9 @@ p2_tick:
     LDA $0817 : SEC : SBC.l !P1LY : BPL + : EOR #$FFFF : INC
 +   CMP #$0030 : BCC .nojump
 .jump:
-    LDA #$0000 : STA.l !P2SIG                 ; regroup on P1; keep DOWN (stays downed)
+    JSR p2_tintoff                            ; room change: P2's special tint (if any) ends here
+    LDA #$0000 : STA.l !SPA
+    STA.l !P2SIG                              ; regroup on P1; keep DOWN (stays downed)
     STA.l !HPMK : STA.l !HPMK+2 : STA.l !HPMK+4 : STA.l !HPMK+6
 .nojump:
     LDA $0815 : STA.l !P1LX
@@ -1401,7 +1403,9 @@ p2_tintoff:            ; any context/size: stop the tint if P2 started it (inlin
     LDA #$00 : STA.l !SPTN
     LDA.l $7E10BE : BNE .x
     LDA #$00 : STA.l $7E14E3
-    LDA #$E0 : STA.l $002132
+    LDA.l $7E0866 : STA.l $002132      ; fixed colour back to the game's own last values (its shadows; C0:C81C writes $E0:
+    LDA.l $7E0867 : STA.l $002132      ; the same, the shadows are $E0,0,0 in 122 of 124 saved field states)
+    LDA.l $7E0868 : STA.l $002132
 .x: PLP
     RTS
 
