@@ -374,6 +374,9 @@ org $C079C7
     JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
 org $C07AAA
     JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
+org $C00E82
+    JSL coop_sp            ; special-item pickup (script op at C0:0E80): was LDA $10B8 : CMP #$05 : BEQ +4 : INC A : STA $10B8 (11 bytes)
+    NOP #7
 org $C04643
     JSL coop_fo            ; was SEP #$20 : LDA #$00 (4 bytes), C0:4641 fade-out: PHP : PHY : SEP #$20 : LDA #$00 : LDX #$2FFF
 org $C090DF
@@ -886,6 +889,32 @@ coop_ld:               ; JSL from the game's 9 field/scene loaders, at their LDA
 +   LDA.l $000831 : STA.l $00420C
 .x: PLP
     LDA #$00 : STA.l $004200           ; displaced (M is 8-bit at every site)
+    RTL
+
+;
+; coop_sp: JSL from the special-item pickup (C0:0E82, A8, DB = the script's: $10B8 is WRAM there). Only P1 can touch
+; the item (P2's event probe fires exits only), so the +1 special goes to whoever needs it: with co-op on and P2 up
+; (spawned, not downed), P2 gets it when P2 has fewer than P1 (or P1 is full at 5) and P2 isn't full; ties -> P1.
+; Otherwise (co-op off, P2 down / not spawned) exactly the vanilla rule: P1 +1 unless already 5. State-only, so netplay-safe.
+coop_sp:
+    PHP
+    REP #$20
+    LDA.l !CO_FLAG : CMP #$02C0 : BNE .p1
+    LDA.l !P2SIG : CMP #$A55A : BNE .p1
+    LDA.l !CO_DOWN : BNE .p1
+    SEP #$20
+    LDA.l !CO_P2+2 : CMP #$05 : BCS .p1    ; P2 full
+    LDA $10B8 : CMP #$05 : BEQ .p2         ; P1 full: P2
+    CMP.l !CO_P2+2 : BCC .p1 : BEQ .p1     ; P1 <= P2: P1
+.p2:
+    LDA.l !CO_P2+2 : INC : STA.l !CO_P2+2 : STA.l !CB_P2+2
+    PLP
+    RTL
+.p1:
+    SEP #$20
+    LDA $10B8 : CMP #$05 : BEQ +
+    INC : STA $10B8
++   PLP
     RTL
 
 p2_hclean:             ; A8 X16 DB=$7F: table = !HWRAP's own palette on lines 0-4 only; mode 3
