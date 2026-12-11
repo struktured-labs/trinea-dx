@@ -298,6 +298,7 @@ coop_lbl:
 !SPDLY  = 16          ; ticks between pad-2 X and the blast
 !SPA    = $7FF1B0     ; P2 special: pose ticks left (P2 holds its hero's special anim, can't move/swing)
 !SPTN   = $7FF1B2     ; 1 = the screen tint running now was started by P2's special (P2 stops it)
+!LDID   = $7FF1B6     ; low byte of the last coop_ld return address (which loader ran), debug only
 !P2NEW  = $7FF1B4     ; ticks since a (re)spawn (+$8000 once the first tile upload is queued), 0 once it has gone out: P2 isn't drawn before (its VRAM
                       ; tiles still hold whatever was there: a noise block on joins while the game's DMA slots were busy)
 !SPLEN  = 24          ; pose length (ticks): 16 to the blast + 8
@@ -355,6 +356,24 @@ coop_lbl:
 ;  * the flag-off path is padded to a whole number of spin periods, so the NMI lands on the same
 ;    loop phase. Padding found by sweep (m3/); verified with fin/soak/off. Don't edit this path.
 !C0SPIN = $C0031E
+org $C04531
+    JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
+org $C046BF
+    JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
+org $C0474D
+    JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
+org $C0480C
+    JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
+org $C05365
+    JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
+org $C064EA
+    JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
+org $C06585
+    JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
+org $C079C7
+    JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
+org $C07AAA
+    JSL coop_ld : NOP      ; was LDA #$00 : STA $4200 (5 bytes)
 org $C04643
     JSL coop_fo            ; was SEP #$20 : LDA #$00 (4 bytes), C0:4641 fade-out: PHP : PHY : SEP #$20 : LDA #$00 : LDX #$2FFF
 org $C090DF
@@ -851,6 +870,22 @@ coop_fo:               ; JSL from C0:4643, the game's screen fade-out (C0:4641; 
     JSR p2_hwdo
 .x: PLP
     SEP #$20 : LDA #$00                ; displaced
+    RTL
+
+coop_ld:               ; JSL from the game's 9 field/scene loaders, at their LDA #$00 : STA $4200 (NMI off; the screen is
+    PHP                ; blanked next and palettes/graphics load with NMIs off). Some start straight from the field without
+    SEP #$20           ; the fade-out (w_ninjalord_end -> room 126): $420C still held our channels, whose $2121/$2122
+    LDA 2,s : STA.l !LDID ; writes cut into the game's CGRAM writes (BG colours 0-3 garbage). Ours off as coop_fo, and $420C
+    LDA.l !HMODE : BEQ .x : BMI .x     ; rewritten now from $0831 (without them): no NMI will latch it before the load
+    JSR p2_hwdo : BCC +
+    LDA.l $7E149A                      ; wrap slot: clean table out first (NMIs are still on here)
+-   CMP.l $7E149A : BEQ -
+    LDA.l $7E149A
+-   CMP.l $7E149A : BEQ -
+    JSR p2_hwdo
++   LDA.l $000831 : STA.l $00420C
+.x: PLP
+    LDA #$00 : STA.l $004200           ; displaced (M is 8-bit at every site)
     RTL
 
 p2_hclean:             ; A8 X16 DB=$7F: table = !HWRAP's own palette on lines 0-4 only; mode 3
